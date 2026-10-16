@@ -12,6 +12,39 @@ can be ignored: use the exact names below and verify the resulting behavior.
 used, including in development mode. Optional sections may be omitted. Start with
 one of the complete example files rather than an isolated `[auth]` fragment.
 
+## Generate a configuration
+
+```sh
+second-brain-rs config --default > config.toml
+second-brain-rs config --lyt > config.toml
+second-brain-rs config --para > config.toml
+second-brain-rs config --interactive
+# Customize a preset interactively:
+second-brain-rs config --para -i
+```
+
+`config` defaults to `--default`, which prints the production example with its
+comments. Choose at most one preset. Noninteractive output is TOML only; shell
+redirection saves it (and follows your shell's usual overwrite behavior).
+`-i`/`--interactive` asks about every field, including optional database and audit
+paths, and creates `config.toml` in the current directory. It refuses to overwrite
+an existing file. Enter keeps the displayed default; enter strings without quotes,
+arrays as TOML arrays, booleans as `true`/`false`, and integers as numbers. Invalid
+answers are retried. End-of-input cancels without creating a file.
+
+All presets retain JWT authentication, loopback listening, argument logging off,
+and the example's indexing exclusions. Replace the placeholder vault/state paths
+and identity-provider settings before starting the server.
+
+LYT selects `_meta/framework.lyt.yaml`; PARA selects `_meta/framework.para.yaml`.
+These paths are relative to your vault. The generated comments give the matching
+`framework_init` MCP call (`{"framework":"lyt"}` or `{"framework":"para"}`), which
+requires `admin` and creates the schema at the configured path. Config generation
+itself does not create vault files. The built-in LYT schema defines maps, people,
+projects, meetings and captures; PARA defines Projects, Areas, Resources and
+Archives. Daily-note locations and capture behavior remain as documented below;
+folder layouts are controlled by the schema, not by extra TOML keys.
+
 ## Listener and filesystem
 
 | Key | Required/default | Meaning |

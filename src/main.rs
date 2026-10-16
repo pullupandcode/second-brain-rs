@@ -1,4 +1,6 @@
-//! Binary entrypoint: parse `--config`, build the runtime, serve, shut down.
+//! Binary entrypoint: generate configuration or build and serve the runtime.
+
+mod cli;
 
 use std::sync::Arc;
 
@@ -12,23 +14,22 @@ use second_brain_rs::{
     runtime::Runtime,
 };
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    init_tracing();
-    let config_path =
-        parse_config_arg().context("usage: second-brain-rs --config <config.toml>")?;
-    let config = load_config(&config_path).context("failed to load config")?;
-    serve(config).await
-}
-
-fn parse_config_arg() -> Option<String> {
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        if arg == "--config" {
-            return args.next();
+fn main() -> anyhow::Result<()> {
+    match cli::parse(std::env::args().skip(1))? {
+        cli::Command::Help => cli::help(),
+        cli::Command::Generate {
+            preset,
+            interactive,
+        } => cli::generate(preset, interactive),
+        cli::Command::Serve(path) => {
+            init_tracing();
+            let config = load_config(&path).context("failed to load config")?;
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?
+                .block_on(serve(config))
         }
     }
-    None
 }
 
 async fn serve(config: ServerConfig) -> anyhow::Result<()> {

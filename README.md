@@ -38,6 +38,10 @@ The HTTP endpoints are `/mcp`, `/tools`, `/healthz`, and
 checks authorization independently for dispatched operations. Health and
 protocol-only initialization can succeed before authentication.
 
+Generate a starting configuration with `second-brain-rs config --default > config.toml`,
+or use `config -i` for guided setup. `--lyt` and `--para` select framework presets;
+see [config generation](docs/CONFIGURATION.md#generate-a-configuration).
+
 ## Tools and scopes
 
 The server has 31 base tools and three optional OCR contract tools.

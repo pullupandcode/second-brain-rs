@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Add `config` generation with `--default`, `--lyt`, `--para`, and `--interactive`/`-i`, validated field prompts and overwrite protection.
+
 - Add complete end-user installation, configuration, development, workflow, tool, deployment and troubleshooting guides, with dedicated Authentik, Authelia and Keycloak setup pages.
 
 ## [0.5.2] - 2026-09-18
