@@ -140,7 +140,9 @@ impl VaultWriteAuditStore {
     /// # Errors
     /// Returns an error if SQLite cannot open or initialize the database.
     pub fn open(path: &Path) -> Result<Self, AuditError> {
-        super::private::private_file(path)?;
+        if path != Path::new(":memory:") {
+            super::private::private_file(path)?;
+        }
         let db = Connection::open(path)?;
         db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;
 CREATE TABLE IF NOT EXISTS write_audit(id INTEGER PRIMARY KEY AUTOINCREMENT,operation TEXT NOT NULL CHECK(operation IN ('create_note','replace_note','update_frontmatter','replace_section_by_marker','delete_note','hard_delete_note')),path TEXT NOT NULL,base_sha256 TEXT,result_sha256 TEXT NOT NULL,metadata_json TEXT NOT NULL DEFAULT '{}',created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));
@@ -159,6 +161,17 @@ CREATE TABLE IF NOT EXISTS metadata_audit(id INTEGER PRIMARY KEY AUTOINCREMENT,o
         // read-only store fails at startup rather than at the first mutation.
         db.execute_batch("PRAGMA user_version = 1;")?;
         Ok(Self { db: Mutex::new(db) })
+    }
+    /// Confirm the store can still take a write, for callers that must fail closed
+    /// before publishing something they would otherwise record after the fact.
+    /// # Errors
+    /// Returns a database error when the store is read-only or unreachable.
+    pub fn probe_writable(&self) -> Result<(), AuditError> {
+        self.db
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .execute_batch("PRAGMA user_version = 1;")?;
+        Ok(())
     }
     /// Persist provenance for a framework metadata file published outside the note writer.
     /// # Errors
@@ -337,6 +350,8 @@ async fn archive_at(
         let _cleanup = tokio::fs::remove_file(&destination).await;
         return Err(error.into());
     }
+    // The rename carried the live file's inode and mode over the reservation.
+    super::private::private_file(&destination)?;
     Ok(destination)
 }
 
@@ -396,6 +411,23 @@ mod recovery_tests {
         assert_eq!(tokio::fs::read(&historical).await.unwrap(), b"old archive");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn archived_database_is_private_even_when_the_live_file_was_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("live.sqlite");
+        tokio::fs::write(&source, b"legacy database").await.unwrap();
+        tokio::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o644))
+            .await
+            .unwrap();
+        let archived = archive_at(&source, dir.path(), time::OffsetDateTime::UNIX_EPOCH)
+            .await
+            .unwrap();
+        let mode = std::fs::metadata(&archived).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
     #[tokio::test]
     async fn archive_collision_preserves_old_archive_and_current_database() {
         let dir = tempfile::tempdir().unwrap();

@@ -125,13 +125,24 @@ fn parse_frontmatter(block: &str) -> (BTreeMap<String, FrontmatterValue>, bool) 
         };
         let Some(key) = captures.get(1) else { continue };
         let raw = captures.get(2).map_or("", |m| m.as_str()).trim();
+        if is_unsupported_scalar(raw) {
+            unsupported = true;
+        }
         let value = if raw.is_empty() {
             let mut items = Vec::new();
             while let Some(next) = lines.get(cursor) {
                 let Some(item) = ARRAY_ITEM.captures(next).and_then(|c| c.get(1)) else {
                     break;
                 };
-                items.push(decode_string(item.as_str().trim()));
+                let item = item.as_str().trim();
+                // Items that are themselves maps or collections cannot be carried.
+                if is_unsupported_scalar(item)
+                    || KEY_LINE.is_match(item)
+                    || item.starts_with(['[', '{', '-'])
+                {
+                    unsupported = true;
+                }
+                items.push(decode_string(item));
                 cursor += 1;
             }
             if items.is_empty() {
@@ -145,6 +156,26 @@ fn parse_frontmatter(block: &str) -> (BTreeMap<String, FrontmatterValue>, bool) 
         map.insert(key.as_str().to_owned(), value);
     }
     (map, unsupported)
+}
+
+/// Whether an unquoted scalar uses YAML the scalar/list subset cannot carry:
+/// flow maps, anchors, aliases, tags, block scalars, nulls, trailing comments,
+/// or nested flow collections. Quoted scalars are always representable.
+fn is_unsupported_scalar(raw: &str) -> bool {
+    if raw.starts_with(['"', '\'']) {
+        return false;
+    }
+    if let Some(inner) = raw.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return inner.contains(['[', '{'])
+            || inner
+                .split(',')
+                .map(str::trim)
+                .any(|item| !item.is_empty() && is_unsupported_scalar(item));
+    }
+    raw.starts_with(['{', '&', '*', '!', '|', '>'])
+        || matches!(raw, "~" | "null" | "Null" | "NULL")
+        || raw.contains(" #")
+        || raw.contains("\t#")
 }
 
 fn parse_scalar(raw: &str) -> FrontmatterValue {
@@ -404,6 +435,18 @@ mod tests {
             "---\ntitle: x\n# comment\n---\nb",
             "---\ntítulo: x\n---\nb",
             "---\nkey with space: x\n---\nb",
+            "---\nauthor: {name: Jo}\n---\nb",
+            "---\ntitle: x # comment\n---\nb",
+            "---\nref: *anchor\n---\nb",
+            "---\nbase: &anchor x\n---\nb",
+            "---\ntag: !!str x\n---\nb",
+            "---\nkey: ~\n---\nb",
+            "---\nkey: null\n---\nb",
+            "---\nfolded: >\n  text\n---\nb",
+            "---\npeople:\n  - name: Jo\n---\nb",
+            "---\nmatrix:\n  - [a, b]\n---\nb",
+            "---\nnested: [[a], b]\n---\nb",
+            "---\nmaps: [{a: b}]\n---\nb",
         ] {
             assert!(parse_markdown(src).unsupported_frontmatter, "{src}");
         }
@@ -415,6 +458,9 @@ mod tests {
             "---\ntitle: x\ncount: 3\ndone: true\n---\nb",
             "---\ntags: [a, b]\naliases:\n  - one\n  - two\n---\nb",
             "---\ntitle: x\n\n\ntags: [a]\n---\nb",
+            "---\ntitle: \"a # b\"\nurl: https://x.example/#frag\n---\nb",
+            "---\nlist: [\"a # b\", 'c']\nitems:\n  - \"x # y\"\n---\nb",
+            "---\nvalue: \"[not a list]\"\nquoted: '{not: map}'\n---\nb",
             "no frontmatter",
         ] {
             assert!(!parse_markdown(src).unsupported_frontmatter, "{src}");

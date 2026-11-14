@@ -1179,3 +1179,32 @@ async fn record_template_with_unsupported_frontmatter_is_rejected() {
     assert_eq!(error.code(), "unsupported_frontmatter");
     assert!(!dir.path().join("vault/Notes/Real.md").exists());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn framework_metadata_writes_are_refused_when_audit_is_unwritable() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, runtime, _config) = fixture_config(0).await;
+    let state = dir.path().join("state");
+    // A read-only state directory blocks the audit journal, so the audit store
+    // cannot persist anything while the server keeps running.
+    tokio::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o500))
+        .await
+        .unwrap();
+    let error = runtime
+        .dispatch(
+            &actor(),
+            "framework_init",
+            json!({"framework":"lyt"}).as_object().unwrap(),
+        )
+        .await
+        .unwrap_err();
+    tokio::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700))
+        .await
+        .unwrap();
+    let second_brain_rs::runtime::DispatchError::Write(error) = error else {
+        unreachable!("expected a write error, got {error:?}");
+    };
+    assert_eq!(error.code(), "audit_unavailable");
+    assert!(!dir.path().join("vault/_meta/framework.yaml").exists());
+}

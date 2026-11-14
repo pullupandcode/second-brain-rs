@@ -111,10 +111,11 @@ Configure the access token's `scope` claim with the exact names required by
 | `blocked_paths` | `[]` | Additional soft exclusions for direct reads, listings and index operations; not a write prohibition. |
 | `refresh_interval_seconds` | `30` | Interval of a background scan that compares note modification times and sizes with the last index build and rebuilds the index when they differ, so edits made outside the server become searchable. `0` disables the scan; the index then refreshes only at startup and after server mutations. |
 
-The index is rebuilt at startup and after successful runtime mutations. External
-filesystem edits do not automatically refresh it. Restart to perform a full
-refresh; `framework_reload` and `skills_reload` have narrower responsibilities,
-not a general configuration reload contract.
+The index is rebuilt at startup, after successful runtime mutations, and when
+the periodic scan above detects notes changed outside the server. With
+`refresh_interval_seconds = 0` a restart performs the full refresh;
+`framework_reload` and `skills_reload` have narrower responsibilities, not a
+general configuration reload contract.
 
 ## Privacy: optional `[security]`
 

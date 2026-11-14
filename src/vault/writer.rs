@@ -130,6 +130,11 @@ impl VaultWriter {
             audit,
         }
     }
+    /// Whether mutations may proceed when the audit store cannot record them.
+    #[must_use]
+    pub const fn audit_best_effort(&self) -> bool {
+        self.options.audit_best_effort
+    }
     /// Create a note (or framework metadata file) without overwriting an existing path.
     /// # Errors
     /// Returns policy, filesystem, serialization, or existence errors.

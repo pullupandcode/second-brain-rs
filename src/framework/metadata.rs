@@ -36,6 +36,7 @@ impl Framework {
             .map_err(|e| invalid(e.to_string()))?;
         self.check_path(&canonical)?;
         self.reject_symlink_components(&normalized).await?;
+        self.require_writable_audit().await?;
         let existed = tokio::fs::try_exists(&target)
             .await
             .map_err(|_| invalid("Metadata path could not be resolved"))?;
@@ -112,6 +113,38 @@ impl Framework {
                 .await;
         }
         result
+    }
+
+    /// Under the fail-closed audit policy, refuse to publish metadata the store
+    /// could not record. Mirrors the note writer's `audit_unavailable` guard.
+    async fn require_writable_audit(&self) -> Result<(), DispatchError> {
+        let Some(audit) = &self.audit else {
+            return Ok(());
+        };
+        if self.writer.audit_best_effort() {
+            return Ok(());
+        }
+        let audit = std::sync::Arc::clone(audit);
+        let probe = tokio::task::spawn_blocking(move || audit.probe_writable()).await;
+        match probe {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => {
+                tracing::error!(%error, "metadata audit store is unavailable");
+                Err(crate::vault::writer::VaultWriteError::new(
+                    "audit_unavailable",
+                    "Write audit store is unavailable",
+                )
+                .into())
+            }
+            Err(error) => {
+                tracing::error!(%error, "metadata audit probe task failed");
+                Err(crate::vault::writer::VaultWriteError::new(
+                    "audit_unavailable",
+                    "Write audit store is unavailable",
+                )
+                .into())
+            }
+        }
     }
 
     /// Refuse metadata paths that traverse a symlink anywhere beneath the vault
