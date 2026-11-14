@@ -17,6 +17,7 @@ impl Framework {
     pub(super) async fn write_metadata(
         &self,
         actor: &WriteActor,
+        operation: &str,
         path: &str,
         source: &str,
         overwrite: bool,
@@ -34,19 +35,7 @@ impl Framework {
             .await
             .map_err(|e| invalid(e.to_string()))?;
         self.check_path(&canonical)?;
-        // Do not follow symlinks through metadata writes. This also closes aliases to blocked paths.
-        let mut component = self.root.clone();
-        for segment in normalized.split('/') {
-            component.push(segment);
-            match tokio::fs::symlink_metadata(&component).await {
-                Ok(metadata) if metadata.file_type().is_symlink() => {
-                    return Err(invalid("Metadata path contains a symlink"));
-                }
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => return Err(invalid("Metadata path could not be resolved")),
-            }
-        }
+        self.reject_symlink_components(&normalized).await?;
         let existed = tokio::fs::try_exists(&target)
             .await
             .map_err(|_| invalid("Metadata path could not be resolved"))?;
@@ -118,7 +107,65 @@ impl Framework {
             }
             Ok(()) | Err(_) => {}
         }
+        if result.is_ok() {
+            self.record_metadata_audit(actor, operation, &normalized, source, overwrite)
+                .await;
+        }
         result
+    }
+
+    /// Refuse metadata paths that traverse a symlink anywhere beneath the vault
+    /// root. This also closes aliases to blocked paths.
+    async fn reject_symlink_components(&self, normalized: &str) -> Result<(), DispatchError> {
+        let mut component = self.root.clone();
+        for segment in normalized.split('/') {
+            component.push(segment);
+            match tokio::fs::symlink_metadata(&component).await {
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    return Err(invalid("Metadata path contains a symlink"));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(invalid("Metadata path could not be resolved")),
+            }
+        }
+        Ok(())
+    }
+
+    /// Record provenance for a published metadata file. The file is already
+    /// durable, so a persistence failure is logged rather than returned.
+    async fn record_metadata_audit(
+        &self,
+        actor: &WriteActor,
+        operation: &str,
+        path: &str,
+        source: &str,
+        overwrite: bool,
+    ) {
+        use sha2::{Digest, Sha256};
+        let Some(audit) = &self.audit else {
+            return;
+        };
+        let audit = std::sync::Arc::clone(audit);
+        let actor = actor.clone();
+        let operation = operation.to_owned();
+        let path = path.to_owned();
+        let hash = hex::encode(Sha256::digest(source.as_bytes()));
+        let recorded = tokio::task::spawn_blocking(move || {
+            audit.record_metadata_write(
+                &actor,
+                &operation,
+                &path,
+                &hash,
+                &serde_json::json!({ "overwrite": overwrite }),
+            )
+        })
+        .await;
+        match recorded {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::error!(%error, "metadata audit record failed"),
+            Err(error) => tracing::error!(%error, "metadata audit task failed"),
+        }
     }
 }
 

@@ -148,6 +148,8 @@ pub struct AuditConfig {
     pub retention_max_rows: u64,
     /// Optional archive directory (defaults to `{state}/audit-archive`).
     pub archive_path: Option<String>,
+    /// Allow a mutation to proceed when the audit start record cannot be persisted.
+    pub best_effort: bool,
 }
 
 /// Framework configuration.
@@ -291,6 +293,7 @@ struct RawDeletes {
 struct RawAudit {
     retention_max_rows: Option<u64>,
     archive_path: Option<String>,
+    best_effort: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -414,6 +417,7 @@ impl RawConfig {
             audit: AuditConfig {
                 retention_max_rows: self.audit.retention_max_rows.unwrap_or(0),
                 archive_path: self.audit.archive_path,
+                best_effort: self.audit.best_effort.unwrap_or(false),
             },
             framework: FrameworkConfig { schema_path },
             daily_note: DailyNoteConfig {
@@ -653,6 +657,13 @@ mod tests {
             let source = format!("{MINIMAL}\n[deletes]\ntrash_path = '{path}'\n");
             assert_eq!(parse_config(&source).unwrap().deletes.trash_path, expected);
         }
+    }
+
+    #[test]
+    fn audit_best_effort_defaults_false_and_parses() {
+        assert!(!parse_config(MINIMAL).unwrap().audit.best_effort);
+        let src = format!("{MINIMAL}\n[audit]\nbest_effort = true\n");
+        assert!(parse_config(&src).unwrap().audit.best_effort);
     }
 
     #[test]

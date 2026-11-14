@@ -1094,3 +1094,32 @@ async fn iso_normalization_is_shared_by_records_captures_and_daily_notes() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn framework_metadata_mutations_are_audited_with_actor() {
+    let (dir, runtime, _config) = fixture_config(0).await;
+    call(&runtime, "framework_init", json!({"framework":"lyt"})).await;
+    tokio::fs::write(
+        dir.path().join("vault/overlay.yaml"),
+        "version: 1\nschema_kind: overlay\ntypes: {}\n",
+    )
+    .await
+    .unwrap();
+    call(
+        &runtime,
+        "framework_register",
+        json!({"name":"extra","path":"overlay.yaml"}),
+    )
+    .await;
+    let audit = second_brain_rs::vault::audit::VaultWriteAuditStore::open(
+        &dir.path().join("state/write-audit.sqlite"),
+    )
+    .unwrap();
+    let rows = audit.list_recent_metadata_writes(None).unwrap();
+    assert_eq!(rows[0]["operation"], "framework_register");
+    assert_eq!(rows[0]["path"], "_meta/schemas.json");
+    assert_eq!(rows[0]["subject"], "test");
+    assert_eq!(rows[1]["operation"], "framework_init");
+    assert_eq!(rows[1]["path"], "_meta/framework.yaml");
+    assert_eq!(rows[1]["resultSha256"].as_str().unwrap().len(), 64);
+}

@@ -55,6 +55,7 @@ async fn replacement_mutations_preserve_unix_permissions() {
             blocked_paths: PathPolicy::default(),
             quarantined_paths: HashSet::new(),
             trash_path: ".trash/mcp".into(),
+            audit_best_effort: false,
         },
         None,
     );

@@ -150,6 +150,7 @@ impl Runtime {
                 blocked_paths: policy.clone(),
                 quarantined_paths: conflicts.into_iter().map(|pair| pair.canonical).collect(),
                 trash_path: config.deletes.trash_path.clone(),
+                audit_best_effort: config.audit.best_effort,
             },
             Some(Arc::clone(&audit)),
         ));
@@ -159,6 +160,7 @@ impl Runtime {
             reader.clone(),
             Arc::clone(&writer),
             Arc::clone(&index),
+            Some(Arc::clone(&audit)),
         );
         let runtime = Arc::new(Self {
             config,

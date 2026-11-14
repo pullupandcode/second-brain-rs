@@ -23,6 +23,7 @@ fn writer(root: &std::path::Path, cooldown: u64) -> VaultWriter {
             blocked_paths: PathPolicy::new(vec!["Private/**".into()]),
             quarantined_paths: HashSet::from(["Conflict.md".into()]),
             trash_path: ".trash/mcp".into(),
+            audit_best_effort: false,
         },
         None,
     )
@@ -158,6 +159,7 @@ async fn changed_policy_symlinks_and_trash_collisions() {
             blocked_paths: policy.clone(),
             quarantined_paths: HashSet::new(),
             trash_path: ".trash/mcp".into(),
+            audit_best_effort: false,
         },
         None,
     );
@@ -262,6 +264,7 @@ async fn audit_lifecycle_provenance_and_append_only_guards() {
             blocked_paths: PathPolicy::default(),
             quarantined_paths: HashSet::new(),
             trash_path: ".trash/mcp".into(),
+            audit_best_effort: false,
         },
         Some(Arc::clone(&audit)),
     );
@@ -413,6 +416,7 @@ async fn audit_failure_does_not_turn_completed_write_into_retry() {
     let audit = Arc::new(VaultWriteAuditStore::open(&db_path).unwrap());
     let db = rusqlite::Connection::open(&db_path).unwrap();
     db.execute_batch("CREATE TRIGGER simulate_audit_failure BEFORE INSERT ON write_audit BEGIN SELECT RAISE(ABORT,'disk full'); END; CREATE TRIGGER simulate_attempt_failure BEFORE INSERT ON write_audit_attempts BEGIN SELECT RAISE(ABORT,'disk full'); END;").unwrap();
+    // Best-effort mode is the only way a write proceeds past a failed start record.
     let w = VaultWriter::new(
         VaultWriterOptions {
             vault_root: dir.path().into(),
@@ -420,6 +424,7 @@ async fn audit_failure_does_not_turn_completed_write_into_retry() {
             blocked_paths: PathPolicy::default(),
             quarantined_paths: HashSet::new(),
             trash_path: ".trash/mcp".into(),
+            audit_best_effort: true,
         },
         Some(audit),
     );

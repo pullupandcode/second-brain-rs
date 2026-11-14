@@ -144,15 +144,49 @@ impl VaultWriteAuditStore {
         db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;
 CREATE TABLE IF NOT EXISTS write_audit(id INTEGER PRIMARY KEY AUTOINCREMENT,operation TEXT NOT NULL CHECK(operation IN ('create_note','replace_note','update_frontmatter','replace_section_by_marker','delete_note','hard_delete_note')),path TEXT NOT NULL,base_sha256 TEXT,result_sha256 TEXT NOT NULL,metadata_json TEXT NOT NULL DEFAULT '{}',created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));
 CREATE TABLE IF NOT EXISTS write_audit_attempts(id INTEGER PRIMARY KEY AUTOINCREMENT,attempt_id TEXT NOT NULL,event_type TEXT NOT NULL CHECK(event_type IN ('started','succeeded','failed')),operation TEXT CHECK(operation IN ('create_note','replace_note','update_frontmatter','replace_section_by_marker','delete_note','hard_delete_note')),path TEXT,base_sha256 TEXT,result_sha256 TEXT,error_message TEXT,metadata_json TEXT NOT NULL DEFAULT '{}',created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),CHECK((event_type='started' AND operation IS NOT NULL AND path IS NOT NULL) OR (event_type='succeeded' AND result_sha256 IS NOT NULL) OR (event_type='failed' AND error_message IS NOT NULL)));
-CREATE INDEX IF NOT EXISTS write_audit_attempts_attempt_id_idx ON write_audit_attempts(attempt_id);")?;
+CREATE INDEX IF NOT EXISTS write_audit_attempts_attempt_id_idx ON write_audit_attempts(attempt_id);
+CREATE TABLE IF NOT EXISTS metadata_audit(id INTEGER PRIMARY KEY AUTOINCREMENT,operation TEXT NOT NULL,path TEXT NOT NULL,result_sha256 TEXT NOT NULL,subject TEXT NOT NULL,issuer TEXT,client_id TEXT,token_id TEXT,metadata_json TEXT NOT NULL DEFAULT '{}',created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));")?;
         ensure_actor_columns(&db)?;
-        for table in ["write_audit", "write_audit_attempts"] {
+        for table in ["write_audit", "write_audit_attempts", "metadata_audit"] {
             for event in ["UPDATE", "DELETE"] {
                 db.execute_batch(&format!("CREATE TRIGGER IF NOT EXISTS {table}_no_{event} BEFORE {event} ON {table} BEGIN SELECT RAISE(ABORT,'{table} is append-only'); END;"))?;
             }
             db.execute_batch(&format!("CREATE TRIGGER IF NOT EXISTS {table}_no_existing_id_insert BEFORE INSERT ON {table} WHEN NEW.id IS NOT NULL AND EXISTS(SELECT 1 FROM {table} WHERE id=NEW.id) BEGIN SELECT RAISE(ABORT,'{table} is append-only'); END;"))?;
         }
+        // SQLite silently opens a read-only file; BEGIN IMMEDIATE still succeeds
+        // there. Writing the schema version marker is a real write, so a
+        // read-only store fails at startup rather than at the first mutation.
+        db.execute_batch("PRAGMA user_version = 1;")?;
         Ok(Self { db: Mutex::new(db) })
+    }
+    /// Persist provenance for a framework metadata file published outside the note writer.
+    /// # Errors
+    /// Returns a database error on persistence failure.
+    pub fn record_metadata_write(
+        &self,
+        actor: &WriteActor,
+        operation: &str,
+        path: &str,
+        result_sha256: &str,
+        metadata: &Value,
+    ) -> Result<(), AuditError> {
+        self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).execute("INSERT INTO metadata_audit(operation,path,result_sha256,subject,issuer,client_id,token_id,metadata_json) VALUES(?,?,?,?,?,?,?,?)",params![operation,path,result_sha256,actor.subject,actor.issuer,actor.client_id,actor.token_id,metadata.to_string()])?;
+        Ok(())
+    }
+    /// Return framework metadata writes, newest first, with a bounded limit.
+    /// # Errors
+    /// Returns a database error if the query fails.
+    pub fn list_recent_metadata_writes(
+        &self,
+        limit: Option<i64>,
+    ) -> Result<Vec<Value>, AuditError> {
+        let db = self
+            .db
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut stmt=db.prepare("SELECT id,operation,path,result_sha256,metadata_json,created_at,subject,issuer,client_id,token_id FROM metadata_audit ORDER BY id DESC LIMIT ?")?;
+        let rows=stmt.query_map([limit.unwrap_or(100).clamp(1,1000)],|r|{let raw:String=r.get(4)?;let mut v=json!({"id":r.get::<_,i64>(0)?,"operation":r.get::<_,String>(1)?,"path":r.get::<_,String>(2)?,"resultSha256":r.get::<_,String>(3)?,"metadata":serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| json!({})),"createdAt":r.get::<_,String>(5)?});if let Some(map)=v.as_object_mut(){actor_fields(map,r,6)?;}Ok(v)})?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
     /// Persist a start event before a filesystem mutation.
     /// # Errors

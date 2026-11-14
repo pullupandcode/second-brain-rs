@@ -14,7 +14,7 @@ use tokio::sync::Mutex;
 use crate::{
     runtime::DispatchError,
     vault::{
-        audit::WriteActor,
+        audit::{VaultWriteAuditStore, WriteActor},
         index::{SearchFilters, VaultIndex},
         markdown::FrontmatterValue,
         path::{VaultPathError, normalize_vault_path, resolve_existing_vault_path},
@@ -31,6 +31,7 @@ pub(crate) struct Framework {
     reader: VaultReader,
     writer: Arc<VaultWriter>,
     index: Arc<VaultIndex>,
+    audit: Option<Arc<VaultWriteAuditStore>>,
     registry_lock: Mutex<()>,
 }
 
@@ -41,6 +42,7 @@ impl Framework {
         reader: VaultReader,
         writer: Arc<VaultWriter>,
         index: Arc<VaultIndex>,
+        audit: Option<Arc<VaultWriteAuditStore>>,
     ) -> Self {
         Self {
             root,
@@ -48,6 +50,7 @@ impl Framework {
             reader,
             writer,
             index,
+            audit,
             registry_lock: Mutex::new(()),
         }
     }
@@ -170,7 +173,7 @@ impl Framework {
         }
         let _guard = self.registry_lock.lock().await;
         let existed = self
-            .write_metadata(actor, path, &source, mode == "overwrite")
+            .write_metadata(actor, "framework_init", path, &source, mode == "overwrite")
             .await?;
         Ok(json!({"path":path,"framework":framework,"created":!existed,"overwritten":existed}))
     }
@@ -200,7 +203,8 @@ impl Framework {
             ("priority".into(), json!(priority)),
         ]));
         sort_registrations(&mut entries)?;
-        self.save_registrations(actor, &entries).await?;
+        self.save_registrations(actor, "framework_register", &entries)
+            .await?;
         Ok(Value::Array(
             entries
                 .into_iter()
@@ -225,7 +229,8 @@ impl Framework {
         entries.retain(|entry| entry.get("name").and_then(Value::as_str) != Some(name));
         let removed = entries.len() != previous;
         if removed {
-            self.save_registrations(actor, &entries).await?;
+            self.save_registrations(actor, "framework_unregister", &entries)
+                .await?;
         }
         Ok(json!({"removed":removed}))
     }
@@ -265,6 +270,7 @@ impl Framework {
     async fn save_registrations(
         &self,
         actor: &WriteActor,
+        operation: &str,
         entries: &[Map<String, Value>],
     ) -> Result<(), DispatchError> {
         let path = "_meta/schemas.json";
@@ -273,7 +279,8 @@ impl Framework {
             serde_json::to_string_pretty(&json!({"overlays":entries}))
                 .map_err(|e| invalid(e.to_string()))?
         );
-        self.write_metadata(actor, path, &source, true).await?;
+        self.write_metadata(actor, operation, path, &source, true)
+            .await?;
         Ok(())
     }
 

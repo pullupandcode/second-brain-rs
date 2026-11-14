@@ -173,6 +173,7 @@ trash_path = "Archive/Trash"
 |---|---|---|
 | `retention_max_rows` | `0` | At startup rotate when successful-write rows exceed this count. Zero disables rotation. |
 | `archive_path` | `{state_path}/audit-archive` | Filesystem archive directory. Use the same filesystem as the live audit database. |
+| `best_effort` | `false` | When `false`, a note mutation whose audit start record cannot be persisted is refused with `audit_unavailable` and the file is left untouched. When `true`, the mutation proceeds and the failure is logged. Startup fails if the audit database is read-only. |
 
 The live audit database is always `{state_path}/write-audit.sqlite`; `sqlite_path`
 changes only the search index. Incomplete attempts defer rotation so diagnostics

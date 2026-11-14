@@ -55,6 +55,7 @@ async fn durable_audit_records_each_actor() {
             blocked_paths: PathPolicy::default(),
             quarantined_paths: HashSet::new(),
             trash_path: ".trash/mcp".into(),
+            audit_best_effort: false,
         },
         Some(Arc::clone(&audit)),
     );
@@ -177,6 +178,7 @@ async fn writer_preserves_completed_note_and_pending_recovery_on_audit_failure()
             blocked_paths: PathPolicy::default(),
             quarantined_paths: HashSet::new(),
             trash_path: ".trash/mcp".into(),
+            audit_best_effort: false,
         },
         Some(Arc::clone(&audit)),
     );
@@ -206,4 +208,68 @@ async fn rotating_absent_database_has_no_filesystem_side_effects() {
     );
     assert!(!path.exists());
     assert!(!archive.exists());
+}
+
+fn failing_start_store(dir: &std::path::Path) -> std::sync::Arc<VaultWriteAuditStore> {
+    let path = dir.join("audit.sqlite");
+    let audit = std::sync::Arc::new(VaultWriteAuditStore::open(&path).unwrap());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TRIGGER fail_start BEFORE INSERT ON write_audit_attempts BEGIN SELECT RAISE(ABORT, 'simulated disk full'); END;").unwrap();
+    audit
+}
+
+fn writer_with(
+    dir: &std::path::Path,
+    audit: std::sync::Arc<VaultWriteAuditStore>,
+    best_effort: bool,
+) -> second_brain_rs::vault::writer::VaultWriter {
+    use second_brain_rs::vault::{
+        policy::PathPolicy,
+        writer::{VaultWriter, VaultWriterOptions},
+    };
+    VaultWriter::new(
+        VaultWriterOptions {
+            vault_root: dir.into(),
+            cooldown_seconds: 0,
+            blocked_paths: PathPolicy::default(),
+            quarantined_paths: std::collections::HashSet::new(),
+            trash_path: ".trash/mcp".into(),
+            audit_best_effort: best_effort,
+        },
+        Some(audit),
+    )
+}
+
+#[tokio::test]
+async fn audit_start_failure_blocks_the_write_by_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let writer = writer_with(dir.path(), failing_start_store(dir.path()), false);
+    let err = writer
+        .create_note(&WriteActor::new("test"), "blocked.md", "x", None)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "audit_unavailable");
+    assert!(!dir.path().join("blocked.md").exists());
+}
+
+#[tokio::test]
+async fn audit_start_failure_is_tolerated_when_best_effort() {
+    let dir = tempfile::tempdir().unwrap();
+    let writer = writer_with(dir.path(), failing_start_store(dir.path()), true);
+    writer
+        .create_note(&WriteActor::new("test"), "allowed.md", "x", None)
+        .await
+        .unwrap();
+    assert!(dir.path().join("allowed.md").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn read_only_audit_database_fails_to_open() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("audit.sqlite");
+    drop(VaultWriteAuditStore::open(&path).unwrap());
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    assert!(VaultWriteAuditStore::open(&path).is_err());
 }

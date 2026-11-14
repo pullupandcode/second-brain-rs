@@ -5,6 +5,8 @@
 - Refuse `update_frontmatter` on notes whose frontmatter uses YAML outside the supported subset (`unsupported_frontmatter`) instead of silently rewriting it.
 - Retry search queries that FTS5 rejects (for example `hello-world` or `c++`) as literal terms, and report a still-invalid query as `invalid_query` instead of an internal error.
 - Record the authenticated actor (subject, issuer, client id, token id) in durable write audit rows; existing audit databases gain the columns in place.
+- Refuse note mutations when the audit start record cannot be persisted (`audit_unavailable`) unless `[audit].best_effort = true`; fail startup when the audit database is read-only.
+- Record framework metadata publications (`framework_init`, `framework_register`, `framework_unregister`) with actor identity in a durable `metadata_audit` table.
 
 - Add `config` generation with `--default`, `--lyt`, `--para`, and `--interactive`/`-i`, validated field prompts and overwrite protection.
 

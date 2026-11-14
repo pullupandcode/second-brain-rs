@@ -52,6 +52,9 @@ trash_path = ".trash/mcp"
 # Startup rotation threshold for successful-write rows; 0 disables rotation.
 retention_max_rows = 0
 # archive_path = "/path/to/state/audit-archive" # default: {state_path}/audit-archive
+# A mutation whose audit start record cannot be persisted is refused
+# (audit_unavailable). Set true to let such writes proceed with an error log.
+best_effort = false
 
 [framework]
 schema_path = "_meta/framework.yaml"

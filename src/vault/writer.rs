@@ -85,6 +85,8 @@ pub struct VaultWriterOptions {
     pub quarantined_paths: HashSet<String>,
     /// Vault-relative trash directory.
     pub trash_path: String,
+    /// Proceed with a mutation even when its audit start record cannot be persisted.
+    pub audit_best_effort: bool,
 }
 /// One shared instance serializes mutations per normalized path.
 #[derive(Debug)]
@@ -92,6 +94,11 @@ pub struct VaultWriter {
     options: VaultWriterOptions,
     locks: Mutex<HashMap<String, Weak<Mutex<()>>>>,
     audit: Option<Arc<VaultWriteAuditStore>>,
+}
+#[derive(Debug)]
+enum AuditError {
+    Join,
+    Database,
 }
 enum Mutation<'a> {
     Create(&'a str, Option<&'a BTreeMap<String, FrontmatterValue>>),
@@ -280,10 +287,23 @@ impl VaultWriter {
         let attempt = if let Some(audit) = &self.audit {
             let audit = Arc::clone(audit);
             let input = input.clone();
-            tokio::task::spawn_blocking(move || audit.record_write_started(&input))
+            let started = tokio::task::spawn_blocking(move || audit.record_write_started(&input))
                 .await
-                .ok()
-                .and_then(Result::ok)
+                .map_err(|_| AuditError::Join)
+                .and_then(|result| result.map_err(|_| AuditError::Database));
+            match started {
+                Ok(id) => Some(id),
+                Err(kind) => {
+                    tracing::error!(?kind, "write audit start record failed");
+                    if !self.options.audit_best_effort {
+                        return Err(VaultWriteError::new(
+                            "audit_unavailable",
+                            "Write audit store is unavailable",
+                        ));
+                    }
+                    None
+                }
+            }
         } else {
             None
         };
