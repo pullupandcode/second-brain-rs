@@ -12,7 +12,7 @@ use crate::{
     framework::Framework,
     skills::{LoadedSkill, SkillLoad, load_skills},
     vault::{
-        audit::{VaultWriteAuditStore, rotate_write_audit_if_needed},
+        audit::{VaultWriteAuditStore, WriteActor, rotate_write_audit_if_needed},
         index::{ConflictPair, NoteRecord, SearchFilters, VaultIndex, canonical_conflict_path},
         path::is_markdown_path,
         policy::PathPolicy,
@@ -248,6 +248,7 @@ impl Runtime {
     /// internal failures (already sanitized).
     pub async fn dispatch(
         &self,
+        actor: &WriteActor,
         name: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, DispatchError> {
@@ -270,13 +271,13 @@ impl Runtime {
             | "capture_for_date"
             | "daily_note_get"
             | "daily_note_append"
-            | "daily_note_repair_markers" => self.framework_tool(name, args).await,
+            | "daily_note_repair_markers" => self.framework_tool(actor, name, args).await,
             "create_note"
             | "replace_note"
             | "update_frontmatter"
             | "replace_section_by_marker"
             | "delete_note"
-            | "hard_delete_note" => self.write_tool(name, args).await,
+            | "hard_delete_note" => self.write_tool(actor, name, args).await,
             "list_write_recovery_diagnostics" => {
                 let audit = Arc::clone(&self.audit);
                 let incomplete =
@@ -301,6 +302,7 @@ impl Runtime {
     // NOT cancel-safe: serialize framework note mutations through index refresh.
     async fn framework_tool(
         &self,
+        actor: &WriteActor,
         name: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, DispatchError> {
@@ -319,7 +321,7 @@ impl Runtime {
         } else {
             None
         };
-        let result = self.framework.dispatch(name, args).await?;
+        let result = self.framework.dispatch(actor, name, args).await?;
         if mutating && self.cold_rebuild().await.is_err() {
             tracing::error!("index refresh after framework write failed");
         }
@@ -328,6 +330,7 @@ impl Runtime {
 
     async fn write_tool(
         &self,
+        actor: &WriteActor,
         name: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, DispatchError> {
@@ -336,6 +339,7 @@ impl Runtime {
             "create_note" => {
                 self.writer
                     .create_note(
+                        actor,
                         &path,
                         &require_string(args, "content")?,
                         frontmatter_arg(args, "frontmatter")?.as_ref(),
@@ -345,6 +349,7 @@ impl Runtime {
             "replace_note" => {
                 self.writer
                     .replace_note(
+                        actor,
                         &path,
                         &require_string(args, "content")?,
                         &require_string(args, "base_sha256")?,
@@ -355,6 +360,7 @@ impl Runtime {
             "update_frontmatter" => {
                 self.writer
                     .update_frontmatter(
+                        actor,
                         &path,
                         &frontmatter_arg(args, "patch")?.ok_or_else(|| {
                             DispatchError::Invalid("patch must be an object".into())
@@ -366,6 +372,7 @@ impl Runtime {
             "replace_section_by_marker" => {
                 self.writer
                     .replace_section_by_marker(
+                        actor,
                         &path,
                         &require_string(args, "marker_name")?,
                         &require_string(args, "content")?,
@@ -375,12 +382,12 @@ impl Runtime {
             }
             "delete_note" => {
                 self.writer
-                    .delete_note(&path, &require_string(args, "base_sha256")?)
+                    .delete_note(actor, &path, &require_string(args, "base_sha256")?)
                     .await?
             }
             "hard_delete_note" => {
                 self.writer
-                    .hard_delete_note(&path, &require_string(args, "base_sha256")?)
+                    .hard_delete_note(actor, &path, &require_string(args, "base_sha256")?)
                     .await?
             }
             _ => return Err(DispatchError::UnknownTool(name.into())),
@@ -675,6 +682,10 @@ mod tests {
     use super::*;
     use crate::config::parse_config;
 
+    fn actor() -> WriteActor {
+        WriteActor::new("test")
+    }
+
     async fn runtime_with_vault() -> (tempfile::TempDir, Arc<Runtime>) {
         let dir = tempfile::tempdir().unwrap();
         let vault = dir.path().join("vault");
@@ -725,7 +736,10 @@ mod tests {
     async fn dispatches_read_note() {
         let (_dir, runtime) = runtime_with_vault().await;
         let args = json!({ "path": "Notes/a.md" }).as_object().unwrap().clone();
-        let value = runtime.dispatch("read_note", &args).await.unwrap();
+        let value = runtime
+            .dispatch(&actor(), "read_note", &args)
+            .await
+            .unwrap();
         assert_eq!(
             value
                 .get("currentSha256")
@@ -743,7 +757,7 @@ mod tests {
     async fn search_and_backlinks_work_and_block_private() {
         let (_dir, runtime) = runtime_with_vault().await;
         let args = json!({ "query": "fruit" }).as_object().unwrap().clone();
-        let value = runtime.dispatch("search", &args).await.unwrap();
+        let value = runtime.dispatch(&actor(), "search", &args).await.unwrap();
         let paths: Vec<&str> = value
             .as_array()
             .unwrap()
@@ -754,7 +768,10 @@ mod tests {
         assert!(!paths.iter().any(|p| p.starts_with("Private/")));
 
         let args = json!({ "path": "Notes/b" }).as_object().unwrap().clone();
-        let value = runtime.dispatch("get_backlinks", &args).await.unwrap();
+        let value = runtime
+            .dispatch(&actor(), "get_backlinks", &args)
+            .await
+            .unwrap();
         assert_eq!(
             value.pointer("/backlinks/0").and_then(Value::as_str),
             Some("Notes/a.md")
@@ -766,15 +783,15 @@ mod tests {
         let (_dir, runtime) = runtime_with_vault().await;
         let empty = Map::new();
         assert!(matches!(
-            runtime.dispatch("read_note", &empty).await,
+            runtime.dispatch(&actor(), "read_note", &empty).await,
             Err(DispatchError::Invalid(_))
         ));
         assert!(matches!(
-            runtime.dispatch("create_note", &empty).await,
+            runtime.dispatch(&actor(), "create_note", &empty).await,
             Err(DispatchError::Invalid(_))
         ));
         assert!(matches!(
-            runtime.dispatch("nope", &empty).await,
+            runtime.dispatch(&actor(), "nope", &empty).await,
             Err(DispatchError::UnknownTool(_))
         ));
     }

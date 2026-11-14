@@ -6,13 +6,17 @@ use uuid::Uuid;
 use super::{Framework, invalid};
 use crate::{
     runtime::DispatchError,
-    vault::path::{canonical_vault_path_for_write, is_markdown_path},
+    vault::{
+        audit::WriteActor,
+        path::{canonical_vault_path_for_write, is_markdown_path},
+    },
 };
 
 impl Framework {
     // NOT cancel-safe: callers hold the framework metadata lock until publication and cleanup.
     pub(super) async fn write_metadata(
         &self,
+        actor: &WriteActor,
         path: &str,
         source: &str,
         overwrite: bool,
@@ -20,7 +24,7 @@ impl Framework {
         let normalized = self.check_path(path)?;
         if is_markdown_path(&normalized) {
             return self
-                .write_markdown_schema(&normalized, source, overwrite)
+                .write_markdown_schema(actor, &normalized, source, overwrite)
                 .await;
         }
         if normalized.is_empty() {
@@ -122,6 +126,7 @@ impl Framework {
     // NOT cancel-safe: note content always uses the audited writer, even for a schema.
     async fn write_markdown_schema(
         &self,
+        actor: &WriteActor,
         path: &str,
         source: &str,
         overwrite: bool,
@@ -134,9 +139,11 @@ impl Framework {
         };
         if let Some(content) = &current {
             let base = hex::encode(Sha256::digest(content.as_bytes()));
-            self.writer.replace_note(path, source, &base, None).await?;
+            self.writer
+                .replace_note(actor, path, source, &base, None)
+                .await?;
         } else {
-            self.writer.create_note(path, source, None).await?;
+            self.writer.create_note(actor, path, source, None).await?;
         }
         Ok(current.is_some())
     }

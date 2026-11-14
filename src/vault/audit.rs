@@ -22,6 +22,67 @@ pub enum AuditError {
     #[error("audit task error")]
     Join(#[from] tokio::task::JoinError),
 }
+/// The authenticated principal on whose behalf a mutation is performed.
+///
+/// Recorded in every durable audit row so provenance answers "who", not only
+/// "what". Construct from an [`AuthContext`](crate::auth::AuthContext) for
+/// request-driven writes, or with [`WriteActor::new`] for tests and tooling.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct WriteActor {
+    /// Canonical subject identity.
+    pub subject: String,
+    /// Token issuer, when authenticated by a token.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    /// OAuth client id, when present in the token.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    /// Token identifier (`jti`), when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_id: Option<String>,
+}
+impl WriteActor {
+    /// An actor known only by subject.
+    #[must_use]
+    pub fn new(subject: impl Into<String>) -> Self {
+        Self {
+            subject: subject.into(),
+            issuer: None,
+            client_id: None,
+            token_id: None,
+        }
+    }
+    /// Attach the token issuer.
+    #[must_use]
+    pub fn with_issuer(mut self, issuer: impl Into<String>) -> Self {
+        self.issuer = Some(issuer.into());
+        self
+    }
+    /// Attach the OAuth client id.
+    #[must_use]
+    pub fn with_client_id(mut self, client_id: impl Into<String>) -> Self {
+        self.client_id = Some(client_id.into());
+        self
+    }
+    /// Attach the token identifier.
+    #[must_use]
+    pub fn with_token_id(mut self, token_id: impl Into<String>) -> Self {
+        self.token_id = Some(token_id.into());
+        self
+    }
+}
+impl From<&crate::auth::AuthContext> for WriteActor {
+    fn from(auth: &crate::auth::AuthContext) -> Self {
+        Self {
+            subject: auth.subject.clone(),
+            issuer: Some(auth.issuer.clone()),
+            client_id: auth.client_id.clone(),
+            token_id: auth.token_id.clone(),
+        }
+    }
+}
 /// Provenance for a write attempt. Note content is deliberately excluded.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +96,39 @@ pub struct AuditInput {
     pub base_sha256: Option<String>,
     /// Non-content operation metadata.
     pub metadata: Value,
+    /// Who requested the mutation.
+    pub actor: WriteActor,
+}
+const ACTOR_COLUMNS: [&str; 4] = ["subject", "issuer", "client_id", "token_id"];
+/// Add actor columns to databases created before they existed. Additive only.
+fn ensure_actor_columns(db: &Connection) -> Result<(), rusqlite::Error> {
+    for table in ["write_audit", "write_audit_attempts"] {
+        let mut stmt = db.prepare(&format!("PRAGMA table_info({table})"))?;
+        let existing = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for column in ACTOR_COLUMNS {
+            if !existing.iter().any(|name| name == column) {
+                db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"))?;
+            }
+        }
+    }
+    Ok(())
+}
+fn actor_fields(
+    map: &mut serde_json::Map<String, Value>,
+    row: &rusqlite::Row<'_>,
+    first: usize,
+) -> rusqlite::Result<()> {
+    for (offset, key) in ["subject", "issuer", "clientId", "tokenId"]
+        .iter()
+        .enumerate()
+    {
+        if let Some(value) = row.get::<_, Option<String>>(first + offset)? {
+            map.insert((*key).to_owned(), json!(value));
+        }
+    }
+    Ok(())
 }
 /// SQLite-backed append-only audit store. Use from blocking worker threads.
 #[derive(Debug)]
@@ -51,6 +145,7 @@ impl VaultWriteAuditStore {
 CREATE TABLE IF NOT EXISTS write_audit(id INTEGER PRIMARY KEY AUTOINCREMENT,operation TEXT NOT NULL CHECK(operation IN ('create_note','replace_note','update_frontmatter','replace_section_by_marker','delete_note','hard_delete_note')),path TEXT NOT NULL,base_sha256 TEXT,result_sha256 TEXT NOT NULL,metadata_json TEXT NOT NULL DEFAULT '{}',created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));
 CREATE TABLE IF NOT EXISTS write_audit_attempts(id INTEGER PRIMARY KEY AUTOINCREMENT,attempt_id TEXT NOT NULL,event_type TEXT NOT NULL CHECK(event_type IN ('started','succeeded','failed')),operation TEXT CHECK(operation IN ('create_note','replace_note','update_frontmatter','replace_section_by_marker','delete_note','hard_delete_note')),path TEXT,base_sha256 TEXT,result_sha256 TEXT,error_message TEXT,metadata_json TEXT NOT NULL DEFAULT '{}',created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),CHECK((event_type='started' AND operation IS NOT NULL AND path IS NOT NULL) OR (event_type='succeeded' AND result_sha256 IS NOT NULL) OR (event_type='failed' AND error_message IS NOT NULL)));
 CREATE INDEX IF NOT EXISTS write_audit_attempts_attempt_id_idx ON write_audit_attempts(attempt_id);")?;
+        ensure_actor_columns(&db)?;
         for table in ["write_audit", "write_audit_attempts"] {
             for event in ["UPDATE", "DELETE"] {
                 db.execute_batch(&format!("CREATE TRIGGER IF NOT EXISTS {table}_no_{event} BEFORE {event} ON {table} BEGIN SELECT RAISE(ABORT,'{table} is append-only'); END;"))?;
@@ -68,7 +163,7 @@ CREATE INDEX IF NOT EXISTS write_audit_attempts_attempt_id_idx ON write_audit_at
             .db
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        db.execute("INSERT INTO write_audit_attempts(attempt_id,event_type,operation,path,base_sha256,metadata_json) VALUES(?,'started',?,?,?,?)",params![id,input.operation,input.path,input.base_sha256,input.metadata.to_string()])?;
+        db.execute("INSERT INTO write_audit_attempts(attempt_id,event_type,operation,path,base_sha256,metadata_json,subject,issuer,client_id,token_id) VALUES(?,'started',?,?,?,?,?,?,?,?)",params![id,input.operation,input.path,input.base_sha256,input.metadata.to_string(),input.actor.subject,input.actor.issuer,input.actor.client_id,input.actor.token_id])?;
         Ok(id)
     }
     /// Persist a terminal success independently from successful-write provenance.
@@ -89,7 +184,7 @@ CREATE INDEX IF NOT EXISTS write_audit_attempts_attempt_id_idx ON write_audit_at
     /// # Errors
     /// Returns a database error on persistence failure.
     pub fn record_write(&self, input: &AuditInput, hash: &str) -> Result<(), AuditError> {
-        self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).execute("INSERT INTO write_audit(operation,path,base_sha256,result_sha256,metadata_json) VALUES(?,?,?,?,?)",params![input.operation,input.path,input.base_sha256,hash,input.metadata.to_string()])?;
+        self.db.lock().unwrap_or_else(std::sync::PoisonError::into_inner).execute("INSERT INTO write_audit(operation,path,base_sha256,result_sha256,metadata_json,subject,issuer,client_id,token_id) VALUES(?,?,?,?,?,?,?,?,?)",params![input.operation,input.path,input.base_sha256,hash,input.metadata.to_string(),input.actor.subject,input.actor.issuer,input.actor.client_id,input.actor.token_id])?;
         Ok(())
     }
     /// Persist successful provenance and its optional terminal lifecycle event together.
@@ -109,7 +204,7 @@ CREATE INDEX IF NOT EXISTS write_audit_attempts_attempt_id_idx ON write_audit_at
         if let Some(id) = attempt_id {
             transaction.execute("INSERT INTO write_audit_attempts(attempt_id,event_type,result_sha256) VALUES(?,'succeeded',?)", params![id, hash])?;
         }
-        transaction.execute("INSERT INTO write_audit(operation,path,base_sha256,result_sha256,metadata_json) VALUES(?,?,?,?,?)", params![input.operation,input.path,input.base_sha256,hash,input.metadata.to_string()])?;
+        transaction.execute("INSERT INTO write_audit(operation,path,base_sha256,result_sha256,metadata_json,subject,issuer,client_id,token_id) VALUES(?,?,?,?,?,?,?,?,?)", params![input.operation,input.path,input.base_sha256,hash,input.metadata.to_string(),input.actor.subject,input.actor.issuer,input.actor.client_id,input.actor.token_id])?;
         transaction.commit()?;
         Ok(())
     }
@@ -121,8 +216,8 @@ CREATE INDEX IF NOT EXISTS write_audit_attempts_attempt_id_idx ON write_audit_at
             .db
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut stmt=db.prepare("SELECT attempt_id,operation,path,base_sha256,metadata_json,created_at FROM write_audit_attempts s WHERE event_type='started' AND NOT EXISTS(SELECT 1 FROM write_audit_attempts t WHERE t.attempt_id=s.attempt_id AND t.event_type IN ('succeeded','failed')) ORDER BY id DESC LIMIT ?")?;
-        let rows=stmt.query_map([limit.unwrap_or(100).clamp(1,1000)],|r|{let base:Option<String>=r.get(3)?;let raw:String=r.get(4)?;let mut v=json!({"attemptId":r.get::<_,String>(0)?,"operation":r.get::<_,String>(1)?,"path":r.get::<_,String>(2)?,"metadata":serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| json!({})),"startedAt":r.get::<_,String>(5)?});if let Some(base)=base && let Some(map)=v.as_object_mut(){map.insert("baseSha256".into(),json!(base));}Ok(v)})?;
+        let mut stmt=db.prepare("SELECT attempt_id,operation,path,base_sha256,metadata_json,created_at,subject,issuer,client_id,token_id FROM write_audit_attempts s WHERE event_type='started' AND NOT EXISTS(SELECT 1 FROM write_audit_attempts t WHERE t.attempt_id=s.attempt_id AND t.event_type IN ('succeeded','failed')) ORDER BY id DESC LIMIT ?")?;
+        let rows=stmt.query_map([limit.unwrap_or(100).clamp(1,1000)],|r|{let base:Option<String>=r.get(3)?;let raw:String=r.get(4)?;let mut v=json!({"attemptId":r.get::<_,String>(0)?,"operation":r.get::<_,String>(1)?,"path":r.get::<_,String>(2)?,"metadata":serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| json!({})),"startedAt":r.get::<_,String>(5)?});if let Some(map)=v.as_object_mut(){if let Some(base)=base{map.insert("baseSha256".into(),json!(base));}actor_fields(map,r,6)?;}Ok(v)})?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
     /// Return successful writes, newest first, with a bounded limit.
@@ -133,8 +228,8 @@ CREATE INDEX IF NOT EXISTS write_audit_attempts_attempt_id_idx ON write_audit_at
             .db
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut stmt=db.prepare("SELECT id,operation,path,base_sha256,result_sha256,metadata_json,created_at FROM write_audit ORDER BY id DESC LIMIT ?")?;
-        let rows=stmt.query_map([limit.unwrap_or(100).clamp(1,1000)],|r|{let base:Option<String>=r.get(3)?;let raw:String=r.get(5)?;let mut v=json!({"id":r.get::<_,i64>(0)?,"operation":r.get::<_,String>(1)?,"path":r.get::<_,String>(2)?,"resultSha256":r.get::<_,String>(4)?,"metadata":serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| json!({})),"createdAt":r.get::<_,String>(6)?});if let Some(base)=base && let Some(map)=v.as_object_mut(){map.insert("baseSha256".into(),json!(base));}Ok(v)})?;
+        let mut stmt=db.prepare("SELECT id,operation,path,base_sha256,result_sha256,metadata_json,created_at,subject,issuer,client_id,token_id FROM write_audit ORDER BY id DESC LIMIT ?")?;
+        let rows=stmt.query_map([limit.unwrap_or(100).clamp(1,1000)],|r|{let base:Option<String>=r.get(3)?;let raw:String=r.get(5)?;let mut v=json!({"id":r.get::<_,i64>(0)?,"operation":r.get::<_,String>(1)?,"path":r.get::<_,String>(2)?,"resultSha256":r.get::<_,String>(4)?,"metadata":serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| json!({})),"createdAt":r.get::<_,String>(6)?});if let Some(map)=v.as_object_mut(){if let Some(base)=base{map.insert("baseSha256".into(),json!(base));}actor_fields(map,r,7)?;}Ok(v)})?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 }

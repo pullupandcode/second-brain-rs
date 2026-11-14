@@ -22,6 +22,7 @@ use crate::{
     tools::registry::{
         ToolDefinition, create_tool_registry, input_schema_for_tool, list_tools_for_scopes,
     },
+    vault::audit::WriteActor,
 };
 
 /// Shared server state behind the rmcp handler.
@@ -202,6 +203,7 @@ impl ServerHandler for SecondBrainHandler {
         );
         let access = auth.map_or(ToolAccess::Forbidden, |auth| self.tool_allowed(auth, &name));
         let args: Map<String, Value> = request.arguments.clone().unwrap_or_default();
+        let actor = auth.map_or_else(|| WriteActor::new("anonymous"), WriteActor::from);
 
         let (result, outcome) = match access {
             ToolAccess::Unknown => (
@@ -213,7 +215,7 @@ impl ServerHandler for SecondBrainHandler {
                 ToolCallResult::Error,
             ),
             ToolAccess::Forbidden => (Err(forbidden_scope()), ToolCallResult::ForbiddenScope),
-            ToolAccess::Allowed => match self.inner.runtime.dispatch(&name, &args).await {
+            ToolAccess::Allowed => match self.inner.runtime.dispatch(&actor, &name, &args).await {
                 Ok(value) => (Ok(structured_result(&value)), ToolCallResult::Ok),
                 Err(DispatchError::NotImplemented) => (
                     Ok(CallToolResult::error(vec![Content::text(

@@ -11,6 +11,10 @@ use second_brain_rs::vault::{
     writer::{VaultWriter, VaultWriterOptions},
 };
 
+fn actor() -> second_brain_rs::vault::audit::WriteActor {
+    second_brain_rs::vault::audit::WriteActor::new("test")
+}
+
 fn writer(root: &std::path::Path, cooldown: u64) -> VaultWriter {
     VaultWriter::new(
         VaultWriterOptions {
@@ -27,28 +31,31 @@ fn writer(root: &std::path::Path, cooldown: u64) -> VaultWriter {
 async fn atomic_crud_and_hash_conflicts() {
     let dir = tempfile::tempdir().unwrap();
     let w = writer(dir.path(), 0);
-    let created = w.create_note("Notes/a.md", "# A", None).await.unwrap();
+    let created = w
+        .create_note(&actor(), "Notes/a.md", "# A", None)
+        .await
+        .unwrap();
     assert_eq!(created.result_sha256.len(), 64);
     assert_eq!(
-        w.create_note("Notes/a.md", "bad", None)
+        w.create_note(&actor(), "Notes/a.md", "bad", None)
             .await
             .unwrap_err()
             .code(),
         "path_exists"
     );
     let stale = w
-        .replace_note("Notes/a.md", "bad", "stale", None)
+        .replace_note(&actor(), "Notes/a.md", "bad", "stale", None)
         .await
         .unwrap_err();
     assert_eq!(stale.code(), "retryable_conflict");
     assert_eq!(stale.current_sha256(), Some(created.result_sha256.as_str()));
     let updated = w
-        .replace_note("Notes/a.md", "# B", &created.result_sha256, None)
+        .replace_note(&actor(), "Notes/a.md", "# B", &created.result_sha256, None)
         .await
         .unwrap();
     assert_eq!(updated.base_sha256, Some(created.result_sha256));
     let deleted = w
-        .delete_note("Notes/a.md", &updated.result_sha256)
+        .delete_note(&actor(), "Notes/a.md", &updated.result_sha256)
         .await
         .unwrap();
     assert_eq!(
@@ -57,6 +64,7 @@ async fn atomic_crud_and_hash_conflicts() {
     );
     assert!(!dir.path().join("Notes/a.md").exists());
     w.hard_delete_note(
+        &actor(),
         deleted.deleted_path.as_deref().unwrap(),
         &updated.result_sha256,
     )
@@ -73,21 +81,28 @@ async fn guards_and_cooldown() {
         ("Conflict.md", "path_quarantined"),
     ] {
         assert_eq!(
-            w.create_note(path, "x", None).await.unwrap_err().code(),
+            w.create_note(&actor(), path, "x", None)
+                .await
+                .unwrap_err()
+                .code(),
             code
         );
     }
-    assert!(w.create_note("../escape.md", "x", None).await.is_err());
-    let c = w.create_note("a.md", "x", None).await.unwrap();
+    assert!(
+        w.create_note(&actor(), "../escape.md", "x", None)
+            .await
+            .is_err()
+    );
+    let c = w.create_note(&actor(), "a.md", "x", None).await.unwrap();
     assert_eq!(
-        w.replace_note("a.md", "y", &c.result_sha256, None)
+        w.replace_note(&actor(), "a.md", "y", &c.result_sha256, None)
             .await
             .unwrap_err()
             .code(),
         "retryable_conflict"
     );
     assert_eq!(
-        w.delete_note("missing.md", "none")
+        w.delete_note(&actor(), "missing.md", "none")
             .await
             .unwrap_err()
             .code(),
@@ -101,6 +116,7 @@ async fn frontmatter_markers_and_per_path_serialization() {
     let fm = BTreeMap::from([("title".into(), FrontmatterValue::String("Hello".into()))]);
     let c = w
         .create_note(
+            &actor(),
             "a.md",
             "before\n<!-- mcp:section x start -->\nold\n<!-- mcp:section x end -->\nafter",
             Some(&fm),
@@ -108,12 +124,12 @@ async fn frontmatter_markers_and_per_path_serialization() {
         .await
         .unwrap();
     let a = w
-        .replace_section_by_marker("a.md", "x", "new", &c.result_sha256)
+        .replace_section_by_marker(&actor(), "a.md", "x", "new", &c.result_sha256)
         .await
         .unwrap();
     let patch = BTreeMap::from([("done".into(), FrontmatterValue::Bool(true))]);
     let b = w
-        .update_frontmatter("a.md", &patch, &a.result_sha256)
+        .update_frontmatter(&actor(), "a.md", &patch, &a.result_sha256)
         .await
         .unwrap();
     let text = tokio::fs::read_to_string(dir.path().join("a.md"))
@@ -122,9 +138,10 @@ async fn frontmatter_markers_and_per_path_serialization() {
     assert!(text.contains("new\n<!--"));
     assert!(text.contains("done: true"));
     assert!(text.contains("title: \"Hello\""));
+    let joined_actor = actor();
     let (one, two) = tokio::join!(
-        w.replace_note("a.md", "one", &b.result_sha256, None),
-        w.replace_note("./a.md", "two", &b.result_sha256, None)
+        w.replace_note(&joined_actor, "a.md", "one", &b.result_sha256, None),
+        w.replace_note(&joined_actor, "./a.md", "two", &b.result_sha256, None)
     );
     assert_ne!(one.is_ok(), two.is_ok());
 }
@@ -144,19 +161,25 @@ async fn changed_policy_symlinks_and_trash_collisions() {
         },
         None,
     );
-    let first = w.create_note("a.md", "one", None).await.unwrap();
+    let first = w.create_note(&actor(), "a.md", "one", None).await.unwrap();
     policy.replace(vec!["a.md".into()]);
     assert_eq!(
-        w.replace_note("a.md", "no", &first.result_sha256, None)
+        w.replace_note(&actor(), "a.md", "no", &first.result_sha256, None)
             .await
             .unwrap_err()
             .code(),
         "path_blocked"
     );
     policy.replace(vec![]);
-    let deleted = w.delete_note("a.md", &first.result_sha256).await.unwrap();
-    let second = w.create_note("a.md", "two", None).await.unwrap();
-    let deleted2 = w.delete_note("a.md", &second.result_sha256).await.unwrap();
+    let deleted = w
+        .delete_note(&actor(), "a.md", &first.result_sha256)
+        .await
+        .unwrap();
+    let second = w.create_note(&actor(), "a.md", "two", None).await.unwrap();
+    let deleted2 = w
+        .delete_note(&actor(), "a.md", &second.result_sha256)
+        .await
+        .unwrap();
     assert_ne!(deleted.deleted_path, deleted2.deleted_path);
     assert_eq!(
         tokio::fs::read_to_string(dir.path().join(deleted.deleted_path.unwrap()))
@@ -175,12 +198,20 @@ async fn changed_policy_symlinks_and_trash_collisions() {
         tokio::fs::symlink(outside.path(), dir.path().join("escape"))
             .await
             .unwrap();
-        assert!(w.create_note("escape/a.md", "bad", None).await.is_err());
+        assert!(
+            w.create_note(&actor(), "escape/a.md", "bad", None)
+                .await
+                .is_err()
+        );
         assert!(!outside.path().join("a.md").exists());
         tokio::fs::symlink(dir.path().join(".trash"), dir.path().join("alias"))
             .await
             .unwrap();
-        assert!(w.create_note("alias/new.md", "bad", None).await.is_err());
+        assert!(
+            w.create_note(&actor(), "alias/new.md", "bad", None)
+                .await
+                .is_err()
+        );
     }
 }
 
@@ -197,9 +228,9 @@ async fn markers_failure_and_empty_content_leave_original_intact() {
     .enumerate()
     {
         let path = format!("{i}.md");
-        let c = w.create_note(&path, text, None).await.unwrap();
+        let c = w.create_note(&actor(), &path, text, None).await.unwrap();
         assert_eq!(
-            w.replace_section_by_marker(&path, "x", "bad", &c.result_sha256)
+            w.replace_section_by_marker(&actor(), &path, "x", "bad", &c.result_sha256)
                 .await
                 .unwrap_err()
                 .code(),
@@ -212,8 +243,8 @@ async fn markers_failure_and_empty_content_leave_original_intact() {
             *text
         );
     }
-    let empty = w.create_note("empty.md", "", None).await.unwrap();
-    w.hard_delete_note("empty.md", &empty.result_sha256)
+    let empty = w.create_note(&actor(), "empty.md", "", None).await.unwrap();
+    w.hard_delete_note(&actor(), "empty.md", &empty.result_sha256)
         .await
         .unwrap();
 }
@@ -235,13 +266,17 @@ async fn audit_lifecycle_provenance_and_append_only_guards() {
         Some(Arc::clone(&audit)),
     );
     let created = w
-        .create_note("a.md", "SECRET NEVER IN AUDIT", None)
+        .create_note(&actor(), "a.md", "SECRET NEVER IN AUDIT", None)
         .await
         .unwrap();
-    w.replace_note("a.md", "second", &created.result_sha256, None)
+    w.replace_note(&actor(), "a.md", "second", &created.result_sha256, None)
         .await
         .unwrap();
-    assert!(w.create_note("a.md", "failed", None).await.is_err());
+    assert!(
+        w.create_note(&actor(), "a.md", "failed", None)
+            .await
+            .is_err()
+    );
     let rows = audit.list_recent_writes(None).unwrap();
     assert_eq!(rows.len(), 2);
     assert_eq!(
@@ -256,6 +291,7 @@ async fn audit_lifecycle_provenance_and_append_only_guards() {
         path: "crashed.md".into(),
         base_sha256: Some("old".into()),
         metadata: serde_json::json!({"markerName":"section"}),
+        actor: second_brain_rs::vault::audit::WriteActor::new("test"),
     };
     let id = audit.record_write_started(&input).unwrap();
     assert_eq!(uuid::Uuid::parse_str(&id).unwrap().get_version_num(), 4);
@@ -311,6 +347,7 @@ async fn audit_rotation_threshold_archive_name_and_new_store() {
         path: "a.md".into(),
         base_sha256: None,
         metadata: serde_json::json!({}),
+        actor: second_brain_rs::vault::audit::WriteActor::new("test"),
     };
     store.record_write(&input, "hash1").unwrap();
     drop(store);
@@ -386,7 +423,10 @@ async fn audit_failure_does_not_turn_completed_write_into_retry() {
         },
         Some(audit),
     );
-    let result = w.create_note("safe.md", "complete", None).await.unwrap();
+    let result = w
+        .create_note(&actor(), "safe.md", "complete", None)
+        .await
+        .unwrap();
     assert_eq!(result.path, "safe.md");
     assert_eq!(
         tokio::fs::read_to_string(dir.path().join("safe.md"))
@@ -401,9 +441,10 @@ async fn concurrent_creates_from_separate_writers_cannot_overwrite() {
     let dir = tempfile::tempdir().unwrap();
     let one = writer(dir.path(), 0);
     let two = writer(dir.path(), 0);
+    let joined_actor = actor();
     let (first, second) = tokio::join!(
-        one.create_note("a.md", "first", None),
-        two.create_note("a.md", "second", None)
+        one.create_note(&joined_actor, "a.md", "first", None),
+        two.create_note(&joined_actor, "a.md", "second", None)
     );
     assert_ne!(first.is_ok(), second.is_ok());
     let expected = if first.is_ok() { "first" } else { "second" };
@@ -461,21 +502,21 @@ async fn canonical_case_aliases_cannot_bypass_blocking_or_quarantine() {
     let w = writer(root, 0);
     if tokio::fs::try_exists(root.join("private")).await.unwrap() {
         assert_eq!(
-            w.create_note("private/injected.md", "bad", None)
+            w.create_note(&actor(), "private/injected.md", "bad", None)
                 .await
                 .unwrap_err()
                 .code(),
             "path_blocked"
         );
         assert_eq!(
-            w.replace_note("private/secret.md", "bad", "anything", None)
+            w.replace_note(&actor(), "private/secret.md", "bad", "anything", None)
                 .await
                 .unwrap_err()
                 .code(),
             "path_blocked"
         );
         assert_eq!(
-            w.replace_note("conflict.md", "bad", "anything", None)
+            w.replace_note(&actor(), "conflict.md", "bad", "anything", None)
                 .await
                 .unwrap_err()
                 .code(),
@@ -485,7 +526,7 @@ async fn canonical_case_aliases_cannot_bypass_blocking_or_quarantine() {
     } else {
         // Hard-deny patterns deliberately ignore case on every filesystem.
         assert_eq!(
-            w.create_note("private/allowed.md", "good", None)
+            w.create_note(&actor(), "private/allowed.md", "good", None)
                 .await
                 .unwrap_err()
                 .code(),
@@ -498,14 +539,30 @@ async fn canonical_case_aliases_cannot_bypass_blocking_or_quarantine() {
 async fn canonical_case_aliases_share_optimistic_concurrency_lock() {
     let dir = tempfile::tempdir().unwrap();
     let w = writer(dir.path(), 0);
-    let created = w.create_note("Case.md", "original", None).await.unwrap();
+    let created = w
+        .create_note(&actor(), "Case.md", "original", None)
+        .await
+        .unwrap();
     if tokio::fs::try_exists(dir.path().join("case.md"))
         .await
         .unwrap()
     {
+        let joined_actor = actor();
         let (a, b) = tokio::join!(
-            w.replace_note("Case.md", "first", &created.result_sha256, None),
-            w.replace_note("case.md", "second", &created.result_sha256, None)
+            w.replace_note(
+                &joined_actor,
+                "Case.md",
+                "first",
+                &created.result_sha256,
+                None
+            ),
+            w.replace_note(
+                &joined_actor,
+                "case.md",
+                "second",
+                &created.result_sha256,
+                None
+            )
         );
         assert_ne!(
             a.is_ok(),
@@ -515,10 +572,26 @@ async fn canonical_case_aliases_share_optimistic_concurrency_lock() {
         let rejected = a.err().or_else(|| b.err()).unwrap();
         assert_eq!(rejected.code(), "retryable_conflict");
     } else {
-        let distinct = w.create_note("case.md", "different", None).await.unwrap();
+        let distinct = w
+            .create_note(&actor(), "case.md", "different", None)
+            .await
+            .unwrap();
+        let joined_actor = actor();
         let (a, b) = tokio::join!(
-            w.replace_note("Case.md", "first", &created.result_sha256, None),
-            w.replace_note("case.md", "second", &distinct.result_sha256, None)
+            w.replace_note(
+                &joined_actor,
+                "Case.md",
+                "first",
+                &created.result_sha256,
+                None
+            ),
+            w.replace_note(
+                &joined_actor,
+                "case.md",
+                "second",
+                &distinct.result_sha256,
+                None
+            )
         );
         assert!(a.is_ok() && b.is_ok());
     }
@@ -595,7 +668,7 @@ async fn update_frontmatter_refuses_unsupported_yaml_and_leaves_bytes_untouched(
     let hash = hex::encode(sha2::Sha256::digest(original.as_bytes()));
     let patch = BTreeMap::from([("status".to_owned(), FrontmatterValue::String("done".into()))]);
     let err = w
-        .update_frontmatter("n.md", &patch, &hash)
+        .update_frontmatter(&actor(), "n.md", &patch, &hash)
         .await
         .unwrap_err();
     assert_eq!(err.code(), "unsupported_frontmatter");

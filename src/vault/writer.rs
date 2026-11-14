@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use tokio::{io::AsyncWriteExt, sync::Mutex};
 
 use super::{
-    audit::{AuditInput, VaultWriteAuditStore, unique_id},
+    audit::{AuditInput, VaultWriteAuditStore, WriteActor, unique_id},
     markdown::{FrontmatterValue, parse_markdown},
     path::{canonical_vault_path_for_write, normalize_vault_path, resolve_vault_path_for_write},
     policy::PathPolicy,
@@ -129,11 +129,12 @@ impl VaultWriter {
     // NOT cancel-safe: interrupted operations leave an incomplete audit diagnostic.
     pub async fn create_note(
         &self,
+        actor: &WriteActor,
         path: &str,
         content: &str,
         frontmatter: Option<&BTreeMap<String, FrontmatterValue>>,
     ) -> Result<WriteResult, VaultWriteError> {
-        self.mutate(path, None, Mutation::Create(content, frontmatter))
+        self.mutate(actor, path, None, Mutation::Create(content, frontmatter))
             .await
     }
     /// Replace a file after validating its base hash and cooldown.
@@ -142,12 +143,14 @@ impl VaultWriter {
     // NOT cancel-safe: interrupted operations leave an incomplete audit diagnostic.
     pub async fn replace_note(
         &self,
+        actor: &WriteActor,
         path: &str,
         content: &str,
         base_sha256: &str,
         frontmatter: Option<&BTreeMap<String, FrontmatterValue>>,
     ) -> Result<WriteResult, VaultWriteError> {
         self.mutate(
+            actor,
             path,
             Some(base_sha256),
             Mutation::Replace(content, frontmatter),
@@ -160,12 +163,18 @@ impl VaultWriter {
     // NOT cancel-safe: interrupted operations leave an incomplete audit diagnostic.
     pub async fn update_frontmatter(
         &self,
+        actor: &WriteActor,
         path: &str,
         updates: &BTreeMap<String, FrontmatterValue>,
         base_sha256: &str,
     ) -> Result<WriteResult, VaultWriteError> {
-        self.mutate(path, Some(base_sha256), Mutation::Frontmatter(updates))
-            .await
+        self.mutate(
+            actor,
+            path,
+            Some(base_sha256),
+            Mutation::Frontmatter(updates),
+        )
+        .await
     }
     /// Replace the content between an existing ordered marker pair.
     /// # Errors
@@ -173,13 +182,19 @@ impl VaultWriter {
     // NOT cancel-safe: interrupted operations leave an incomplete audit diagnostic.
     pub async fn replace_section_by_marker(
         &self,
+        actor: &WriteActor,
         path: &str,
         marker: &str,
         content: &str,
         base_sha256: &str,
     ) -> Result<WriteResult, VaultWriteError> {
-        self.mutate(path, Some(base_sha256), Mutation::Marker(marker, content))
-            .await
+        self.mutate(
+            actor,
+            path,
+            Some(base_sha256),
+            Mutation::Marker(marker, content),
+        )
+        .await
     }
     /// Move a note into the configured trash without overwriting older trash.
     /// # Errors
@@ -187,10 +202,12 @@ impl VaultWriter {
     // NOT cancel-safe: interrupted operations leave an incomplete audit diagnostic.
     pub async fn delete_note(
         &self,
+        actor: &WriteActor,
         path: &str,
         base_sha256: &str,
     ) -> Result<WriteResult, VaultWriteError> {
-        self.mutate(path, Some(base_sha256), Mutation::Delete).await
+        self.mutate(actor, path, Some(base_sha256), Mutation::Delete)
+            .await
     }
     /// Permanently remove a note after validating its base hash and cooldown.
     /// # Errors
@@ -198,14 +215,16 @@ impl VaultWriter {
     // NOT cancel-safe: interrupted operations leave an incomplete audit diagnostic.
     pub async fn hard_delete_note(
         &self,
+        actor: &WriteActor,
         path: &str,
         base_sha256: &str,
     ) -> Result<WriteResult, VaultWriteError> {
-        self.mutate(path, Some(base_sha256), Mutation::HardDelete)
+        self.mutate(actor, path, Some(base_sha256), Mutation::HardDelete)
             .await
     }
     async fn mutate(
         &self,
+        actor: &WriteActor,
         path: &str,
         base: Option<&str>,
         mutation: Mutation<'_>,
@@ -256,6 +275,7 @@ impl VaultWriter {
             path: path.clone(),
             base_sha256: base.map(str::to_owned),
             metadata,
+            actor: actor.clone(),
         };
         let attempt = if let Some(audit) = &self.audit {
             let audit = Arc::clone(audit);

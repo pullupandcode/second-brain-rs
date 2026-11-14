@@ -65,9 +65,13 @@ blocked_paths = ["Private/**"]
 
 async fn call(runtime: &Runtime, name: &str, args: Value) -> Value {
     runtime
-        .dispatch(name, args.as_object().unwrap())
+        .dispatch(&actor(), name, args.as_object().unwrap())
         .await
         .unwrap()
+}
+
+fn actor() -> second_brain_rs::vault::audit::WriteActor {
+    second_brain_rs::vault::audit::WriteActor::new("test")
 }
 
 #[tokio::test]
@@ -80,6 +84,7 @@ async fn initializes_presets_exclusively_and_overwrites() {
     assert!(
         runtime
             .dispatch(
+                &actor(),
                 "framework_init",
                 json!({"framework":"para"}).as_object().unwrap()
             )
@@ -201,6 +206,7 @@ async fn creates_records_with_utc_tokens_template_and_scheduled_attendees() {
     assert!(
         runtime
             .dispatch(
+                &actor(),
                 "create_record",
                 json!({"type":"meeting","title":"Bad","date":"bad"})
                     .as_object()
@@ -236,6 +242,7 @@ async fn capture_replaces_same_source_and_keeps_daily_untouched() {
     assert!(
         runtime
             .dispatch(
+                &actor(),
                 "inbox_capture",
                 json!({"content":"x","source_client":"c","strategy":"replace_by_source_id"})
                     .as_object()
@@ -261,12 +268,12 @@ async fn daily_get_append_conflict_protected_sections_and_repair() {
     );
     assert!(
         runtime
-            .dispatch("daily_note_append", args.as_object().unwrap())
+            .dispatch(&actor(), "daily_note_append", args.as_object().unwrap())
             .await
             .is_err()
     );
     for section in ["agenda", "missing"] {
-        assert!(runtime.dispatch("daily_note_append",json!({"date":"2026-05-07","section":section,"content":"x","base_sha256":appended["currentSha256"]}).as_object().unwrap()).await.is_err());
+        assert!(runtime.dispatch(&actor(), "daily_note_append",json!({"date":"2026-05-07","section":section,"content":"x","base_sha256":appended["currentSha256"]}).as_object().unwrap()).await.is_err());
     }
     tokio::fs::write(
         dir.path().join("vault/Calendar/Days/2026-05-07.md"),
@@ -302,6 +309,7 @@ async fn framework_paths_obey_privacy_and_traversal_guards() {
         assert!(
             runtime
                 .dispatch(
+                    &actor(),
                     "framework_init",
                     json!({"framework":"lyt","output_path":path})
                         .as_object()
@@ -313,6 +321,7 @@ async fn framework_paths_obey_privacy_and_traversal_guards() {
         assert!(
             runtime
                 .dispatch(
+                    &actor(),
                     "framework_register",
                     json!({"name":"bad","path":path}).as_object().unwrap()
                 )
@@ -374,6 +383,7 @@ async fn missing_record_template_is_tolerated_but_private_template_is_denied() {
     assert_eq!(result["path"], "Notes/Works.md");
     let error = runtime
         .dispatch(
+            &actor(),
             "create_record",
             json!({"type":"private","title":"Denied"})
                 .as_object()
@@ -395,7 +405,7 @@ async fn invalid_framework_arguments_reject_without_mutating_files() {
     ] {
         assert!(
             runtime
-                .dispatch("framework_init", args.as_object().unwrap())
+                .dispatch(&actor(), "framework_init", args.as_object().unwrap())
                 .await
                 .is_err()
         );
@@ -405,6 +415,7 @@ async fn invalid_framework_arguments_reject_without_mutating_files() {
         assert!(
             runtime
                 .dispatch(
+                    &actor(),
                     "framework_register",
                     json!({"name":"x","path":"_meta/x.yaml","priority":priority})
                         .as_object()
@@ -453,6 +464,7 @@ async fn schema_registry_and_templates_cannot_escape_via_symlinks() {
         .unwrap();
     let error = runtime
         .dispatch(
+            &actor(),
             "framework_init",
             json!({"framework":"lyt","output_path":"escape/schema.yaml"})
                 .as_object()
@@ -475,6 +487,7 @@ async fn schema_registry_and_templates_cannot_escape_via_symlinks() {
     assert!(
         runtime
             .dispatch(
+                &actor(),
                 "framework_register",
                 json!({"name":"bad","path":"x.yaml"}).as_object().unwrap()
             )
@@ -638,6 +651,7 @@ async fn markdown_framework_output_uses_audited_note_guards() {
     assert_eq!(writes.len(), 1);
     let error = runtime
         .dispatch(
+            &actor(),
             "framework_init",
             json!({"framework":"para","output_path":"Notes/schema.md","mode":"overwrite"})
                 .as_object()
@@ -709,7 +723,7 @@ async fn skills_reload_updates_template_capture_and_daily_privacy() {
         ),
     ] {
         let error = runtime
-            .dispatch(tool, args.as_object().unwrap())
+            .dispatch(&actor(), tool, args.as_object().unwrap())
             .await
             .unwrap_err();
         assert!(error.to_string().contains("blocked"), "{tool}: {error}");
@@ -779,7 +793,7 @@ async fn skills_reload_protects_canonical_schema_and_registry_aliases() {
         ("framework_reload", json!({})),
     ] {
         let error = runtime
-            .dispatch(tool, args.as_object().unwrap())
+            .dispatch(&actor(), tool, args.as_object().unwrap())
             .await
             .unwrap_err();
         assert!(error.to_string().contains("blocked"), "{tool}: {error}");
@@ -834,6 +848,7 @@ async fn skills_reload_blocks_unlisted_template_alias_to_private_target() {
     call(&runtime, "skills_reload", json!({})).await;
     let error = runtime
         .dispatch(
+            &actor(),
             "create_record",
             json!({"type":"note","title":"After"}).as_object().unwrap(),
         )
@@ -852,7 +867,7 @@ async fn daily_errors_keep_reference_machine_readable_codes() {
         ("unknown", "section_missing"),
         ("agenda", "section_not_writable"),
     ] {
-        let error=runtime.dispatch("daily_note_append",json!({"date":"2026-05-07","section":section,"content":"x","base_sha256":daily["currentSha256"]}).as_object().unwrap()).await.unwrap_err();
+        let error=runtime.dispatch(&actor(), "daily_note_append",json!({"date":"2026-05-07","section":section,"content":"x","base_sha256":daily["currentSha256"]}).as_object().unwrap()).await.unwrap_err();
         assert!(matches!(error,DispatchError::Coded{code,..} if code == expected));
     }
     tokio::fs::write(
@@ -863,6 +878,7 @@ async fn daily_errors_keep_reference_machine_readable_codes() {
     .unwrap();
     let error = runtime
         .dispatch(
+            &actor(),
             "daily_note_append",
             json!({"date":"2026-05-07","content":"x","base_sha256":daily["currentSha256"]})
                 .as_object()
@@ -916,6 +932,7 @@ async fn metadata_guards_existing_and_new_paths_on_case_insensitive_filesystems(
     for output in ["private/SCHEMA.yaml", "private/new.yaml"] {
         let error = runtime
             .dispatch(
+                &actor(),
                 "framework_init",
                 json!({"framework":"lyt","output_path":output,"mode":"overwrite"})
                     .as_object()
@@ -1067,6 +1084,7 @@ async fn iso_normalization_is_shared_by_records_captures_and_daily_notes() {
     assert!(
         runtime
             .dispatch(
+                &actor(),
                 "daily_note_get",
                 json!({"date":"+275760-09-13T00:00:00.001Z"})
                     .as_object()

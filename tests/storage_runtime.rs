@@ -9,6 +9,10 @@ use second_brain_rs::{
 };
 use serde_json::json;
 
+fn actor() -> second_brain_rs::vault::audit::WriteActor {
+    second_brain_rs::vault::audit::WriteActor::new("test")
+}
+
 fn config(dir: &std::path::Path) -> Arc<ServerConfig> {
     Arc::new(
         parse_config(&format!(
@@ -58,6 +62,7 @@ async fn startup_rotates_oversized_audit_and_new_mutations_use_configured_trash(
         path: "old.md".into(),
         base_sha256: None,
         metadata: json!({}),
+        actor: second_brain_rs::vault::audit::WriteActor::new("test"),
     };
     audit.record_write(&input, "old1").unwrap();
     audit.record_write(&input, "old2").unwrap();
@@ -85,6 +90,7 @@ async fn startup_rotates_oversized_audit_and_new_mutations_use_configured_trash(
     );
     let created = runtime
         .dispatch(
+            &actor(),
             "create_note",
             json!({"path":"new.md","content":"new"})
                 .as_object()
@@ -94,6 +100,7 @@ async fn startup_rotates_oversized_audit_and_new_mutations_use_configured_trash(
         .unwrap();
     let deleted = runtime
         .dispatch(
+            &actor(),
             "delete_note",
             json!({"path":"new.md","base_sha256":created["resultSha256"]})
                 .as_object()
@@ -130,7 +137,7 @@ async fn malformed_mutation_inputs_do_not_create_files_or_audit_success() {
     ] {
         assert_eq!(
             runtime
-                .dispatch("create_note", input.as_object().unwrap())
+                .dispatch(&actor(), "create_note", input.as_object().unwrap())
                 .await
                 .unwrap_err()
                 .to_string(),
@@ -161,6 +168,7 @@ async fn hyphenated_search_terms_are_not_internal_errors() {
     let runtime = Runtime::create(config).await.unwrap();
     let hits = runtime
         .dispatch(
+            &actor(),
             "search",
             json!({"query":"hello-world"}).as_object().unwrap(),
         )

@@ -6,7 +6,7 @@ use super::{
     records::{date_string, parse_date},
     string, write_error,
 };
-use crate::runtime::DispatchError;
+use crate::{runtime::DispatchError, vault::audit::WriteActor};
 
 const TEMPLATE: &str = "x/Templates/Daily Template.md";
 const SECTIONS: [(&str, &str, bool); 3] = [
@@ -19,6 +19,7 @@ impl Framework {
     // NOT cancel-safe: may create or mutate a daily note through the audited writer.
     pub(super) async fn daily(
         &self,
+        actor: &WriteActor,
         name: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, DispatchError> {
@@ -40,7 +41,7 @@ impl Framework {
                     .map_err(read_error)?
                     .content;
                 self.writer
-                    .create_note(&path, &template, None)
+                    .create_note(actor, &path, &template, None)
                     .await
                     .map_err(write_error)?;
             }
@@ -75,7 +76,7 @@ impl Framework {
                     format!("{}\n{content}", existing.trim_end())
                 };
                 self.writer
-                    .replace_section_by_marker(&path, marker, &content, base)
+                    .replace_section_by_marker(actor, &path, marker, &content, base)
                     .await
                     .map_err(write_error)?;
             }
@@ -106,7 +107,7 @@ impl Framework {
                 }
                 let repaired = format!("{}\n\n{}\n", note.content.trim_end(), missing.join("\n\n"));
                 self.writer
-                    .replace_note(&path, &repaired, base, None)
+                    .replace_note(actor, &path, &repaired, base, None)
                     .await
                     .map_err(write_error)?;
             }
