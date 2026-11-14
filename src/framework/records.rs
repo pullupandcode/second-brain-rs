@@ -11,7 +11,11 @@ use super::{
 };
 use crate::{
     runtime::DispatchError,
-    vault::{audit::WriteActor, markdown::FrontmatterValue},
+    vault::{
+        audit::WriteActor,
+        markdown::{FrontmatterValue, parse_markdown},
+        writer::VaultWriteError,
+    },
 };
 
 impl Framework {
@@ -45,19 +49,27 @@ impl Framework {
         );
         let template = if let Some(path) = definition.get("template").and_then(Value::as_str) {
             match self.reader.read_note(path).await {
-                Ok(note) => note.content,
-                Err(e) if is_missing(&e) => String::new(),
+                Ok(note) => parse_markdown(&note.content),
+                Err(e) if is_missing(&e) => parse_markdown(""),
                 Err(e) => return Err(read_error(e)),
             }
         } else {
-            String::new()
+            parse_markdown("")
         };
+        // Template frontmatter is merged beneath the generated metadata rather
+        // than emitted as a second block; unsupported YAML cannot be merged.
+        if template.unsupported_frontmatter {
+            return Err(write_error(VaultWriteError::new(
+                "unsupported_frontmatter",
+                "Record template frontmatter uses YAML this server cannot preserve",
+            )));
+        }
         let content = if body.is_empty() {
-            template
-        } else if template.is_empty() {
+            template.body.clone()
+        } else if template.body.is_empty() {
             body.to_owned()
         } else {
-            format!("{}\n\n{body}", template.trim_end())
+            format!("{}\n\n{body}", template.body.trim_end())
         };
         let mut fields = frontmatter(args.get("fields"))?;
         if !fields.contains_key("scheduled")
@@ -86,7 +98,8 @@ impl Framework {
                 FrontmatterValue::Number(_) | FrontmatterValue::Bool(_) => {}
             }
         }
-        let mut metadata = BTreeMap::from_iter([
+        let mut metadata: BTreeMap<String, FrontmatterValue> = template.frontmatter;
+        metadata.extend([
             ("type".into(), FrontmatterValue::String(kind.into())),
             ("title".into(), FrontmatterValue::String(title.into())),
             ("date".into(), FrontmatterValue::String(date_string(date))),

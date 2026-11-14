@@ -1123,3 +1123,59 @@ async fn framework_metadata_mutations_are_audited_with_actor() {
     assert_eq!(rows[1]["path"], "_meta/framework.yaml");
     assert_eq!(rows[1]["resultSha256"].as_str().unwrap().len(), 64);
 }
+
+async fn fixture_with_template(template: &str) -> (tempfile::TempDir, Arc<Runtime>) {
+    let (dir, runtime) = fixture().await;
+    tokio::fs::create_dir_all(dir.path().join("vault/_meta"))
+        .await
+        .unwrap();
+    tokio::fs::write(
+        dir.path().join("vault/_meta/framework.yaml"),
+        "version: 1\nschema_kind: base\ntypes:\n  note:\n    folder: Notes\n    template: x/Templates/Note.md\n",
+    )
+    .await
+    .unwrap();
+    tokio::fs::write(dir.path().join("vault/x/Templates/Note.md"), template)
+        .await
+        .unwrap();
+    (dir, runtime)
+}
+
+#[tokio::test]
+async fn record_template_frontmatter_is_merged_not_duplicated() {
+    let (dir, runtime) =
+        fixture_with_template("---\nstatus: draft\ntitle: Template\n---\n# Heading\n").await;
+    let result = call(
+        &runtime,
+        "create_record",
+        json!({"type":"note","title":"Real","fields":{"status":"final"}}),
+    )
+    .await;
+    let text = tokio::fs::read_to_string(dir.path().join("vault/Notes/Real.md"))
+        .await
+        .unwrap();
+    assert_eq!(text.matches("---\n").count(), 2, "{text}");
+    assert!(text.ends_with("---\n# Heading\n"), "{text}");
+    let note = call(&runtime, "read_note", json!({"path":result["path"]})).await;
+    assert_eq!(note["parsed"]["frontmatter"]["status"], "final");
+    assert_eq!(note["parsed"]["frontmatter"]["title"], "Real");
+    assert_eq!(note["parsed"]["frontmatter"]["type"], "note");
+}
+
+#[tokio::test]
+async fn record_template_with_unsupported_frontmatter_is_rejected() {
+    let (dir, runtime) = fixture_with_template("---\nauthor:\n  name: Jo\n---\n# Heading\n").await;
+    let error = runtime
+        .dispatch(
+            &actor(),
+            "create_record",
+            json!({"type":"note","title":"Real"}).as_object().unwrap(),
+        )
+        .await
+        .unwrap_err();
+    let second_brain_rs::runtime::DispatchError::Write(error) = error else {
+        unreachable!("expected a write error, got {error:?}");
+    };
+    assert_eq!(error.code(), "unsupported_frontmatter");
+    assert!(!dir.path().join("vault/Notes/Real.md").exists());
+}

@@ -10,6 +10,7 @@
 - Abort startup when the JWT verification client cannot be built; reject `http://` issuers in JWT mode unless `auth.allow_insecure_issuers = true`; log startup warnings for the development-auth override, insecure issuers, issuers without a trailing slash, HTTP `public_base_url` in JWT mode and a zero JWKS cache TTL.
 - Select the trusted issuer from the token's `iss` claim before fetching keys, so tokens for other issuers never trigger a JWKS fetch.
 - Create the state directory as `0700` and the index, audit and archive SQLite files as `0600` on Unix.
+- Merge record template frontmatter into the generated block instead of emitting two frontmatter blocks; reject templates whose frontmatter cannot be merged (`unsupported_frontmatter`).
 
 - Add `config` generation with `--default`, `--lyt`, `--para`, and `--interactive`/`-i`, validated field prompts and overwrite protection.
 
