@@ -392,6 +392,12 @@ impl VaultWriter {
             Mutation::Replace(content, fm) => with_frontmatter(content, fm)?,
             Mutation::Frontmatter(updates) => {
                 let mut parsed = parse_markdown(&current);
+                if parsed.unsupported_frontmatter {
+                    return Err(VaultWriteError::new(
+                        "unsupported_frontmatter",
+                        "Existing frontmatter uses YAML this server cannot preserve; use replace_note",
+                    ));
+                }
                 parsed.frontmatter.extend(
                     updates
                         .iter()

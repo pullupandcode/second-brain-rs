@@ -584,3 +584,23 @@ proptest::proptest! {
         proptest::prop_assert_eq!(actual,Some(expected));
     }
 }
+
+#[tokio::test]
+async fn update_frontmatter_refuses_unsupported_yaml_and_leaves_bytes_untouched() {
+    use sha2::Digest;
+    let dir = tempfile::tempdir().unwrap();
+    let w = writer(dir.path(), 0);
+    let original = "---\ntitle: Hello\nauthor:\n  name: Jo\n---\nBody";
+    std::fs::write(dir.path().join("n.md"), original).unwrap();
+    let hash = hex::encode(sha2::Sha256::digest(original.as_bytes()));
+    let patch = BTreeMap::from([("status".to_owned(), FrontmatterValue::String("done".into()))]);
+    let err = w
+        .update_frontmatter("n.md", &patch, &hash)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "unsupported_frontmatter");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("n.md")).unwrap(),
+        original
+    );
+}

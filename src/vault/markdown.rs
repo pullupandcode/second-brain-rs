@@ -41,6 +41,11 @@ pub struct ParsedMarkdown {
     pub source_id: Option<String>,
     /// Outgoing wikilink targets (deduped).
     pub outgoing_links: Vec<String>,
+    /// True when the frontmatter block contained lines outside the supported
+    /// scalar/list subset (nested maps, block scalars, comments, non-ASCII
+    /// keys). Such frontmatter cannot be re-serialized without loss.
+    #[serde(skip)]
+    pub unsupported_frontmatter: bool,
 }
 
 #[allow(clippy::expect_used)] // compile-time-constant, known-valid patterns
@@ -63,7 +68,8 @@ static WIKILINK: LazyLock<Regex> =
 pub fn parse_markdown(source: &str) -> ParsedMarkdown {
     let normalized = source.replace("\r\n", "\n");
     let (frontmatter_block, body) = split_frontmatter(&normalized);
-    let frontmatter = frontmatter_block.map(parse_frontmatter).unwrap_or_default();
+    let (frontmatter, unsupported_frontmatter) =
+        frontmatter_block.map(parse_frontmatter).unwrap_or_default();
 
     let title = extract_title(body).or_else(|| match frontmatter.get("title") {
         Some(FrontmatterValue::String(value)) if !value.is_empty() => Some(value.clone()),
@@ -85,6 +91,7 @@ pub fn parse_markdown(source: &str) -> ParsedMarkdown {
         aliases,
         source_id,
         outgoing_links,
+        unsupported_frontmatter,
     }
 }
 
@@ -101,13 +108,19 @@ fn split_frontmatter(source: &str) -> (Option<&str>, &str) {
     (block, body)
 }
 
-fn parse_frontmatter(block: &str) -> BTreeMap<String, FrontmatterValue> {
+/// Parse the supported frontmatter subset. The flag reports whether any
+/// non-blank line fell outside that subset.
+fn parse_frontmatter(block: &str) -> (BTreeMap<String, FrontmatterValue>, bool) {
     let mut map = BTreeMap::new();
+    let mut unsupported = false;
     let lines: Vec<&str> = block.split('\n').collect();
     let mut cursor = 0;
     while let Some(line) = lines.get(cursor) {
         cursor += 1;
         let Some(captures) = KEY_LINE.captures(line) else {
+            if !line.trim().is_empty() {
+                unsupported = true;
+            }
             continue;
         };
         let Some(key) = captures.get(1) else { continue };
@@ -131,7 +144,7 @@ fn parse_frontmatter(block: &str) -> BTreeMap<String, FrontmatterValue> {
         };
         map.insert(key.as_str().to_owned(), value);
     }
-    map
+    (map, unsupported)
 }
 
 fn parse_scalar(raw: &str) -> FrontmatterValue {
@@ -380,6 +393,31 @@ mod tests {
                 Some(&expected),
                 "scalar {raw}"
             );
+        }
+    }
+
+    #[test]
+    fn flags_unsupported_frontmatter_constructs() {
+        for src in [
+            "---\nauthor:\n  name: Jo\n---\nb",
+            "---\nnotes: |\n  multi\n---\nb",
+            "---\ntitle: x\n# comment\n---\nb",
+            "---\ntítulo: x\n---\nb",
+            "---\nkey with space: x\n---\nb",
+        ] {
+            assert!(parse_markdown(src).unsupported_frontmatter, "{src}");
+        }
+    }
+
+    #[test]
+    fn supported_frontmatter_is_not_flagged() {
+        for src in [
+            "---\ntitle: x\ncount: 3\ndone: true\n---\nb",
+            "---\ntags: [a, b]\naliases:\n  - one\n  - two\n---\nb",
+            "---\ntitle: x\n\n\ntags: [a]\n---\nb",
+            "no frontmatter",
+        ] {
+            assert!(!parse_markdown(src).unsupported_frontmatter, "{src}");
         }
     }
 

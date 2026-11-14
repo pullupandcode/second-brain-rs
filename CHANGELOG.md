@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Refuse `update_frontmatter` on notes whose frontmatter uses YAML outside the supported subset (`unsupported_frontmatter`) instead of silently rewriting it.
+
 - Add `config` generation with `--default`, `--lyt`, `--para`, and `--interactive`/`-i`, validated field prompts and overwrite protection.
 
 - Add complete end-user installation, configuration, development, workflow, tool, deployment and troubleshooting guides, with dedicated Authentik, Authelia and Keycloak setup pages.

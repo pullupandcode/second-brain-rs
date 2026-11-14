@@ -182,7 +182,7 @@ Requires the current hash and respects cooldown. Existing frontmatter is not aut
 
 Merges the supplied keys into parsed frontmatter while preserving the parsed body; returns a **write** result.
 
-Values use the supported frontmatter types below. There is no null/delete-key patch operation. Unmentioned keys remain; formatting/key order can change during serialization. Use full replacement if you need to remove a field or preserve unsupported YAML constructs.
+Values use the supported frontmatter types below. There is no null/delete-key patch operation. Unmentioned keys remain; formatting/key order can change during serialization. If the existing frontmatter contains constructs outside the supported subset (nested maps, block scalars, comments, non-ASCII keys), the call fails with `unsupported_frontmatter` and the note is left untouched; use `replace_note` with the complete desired file instead. Use full replacement if you need to remove a field.
 
 ### `replace_section_by_marker`
 
