@@ -220,20 +220,21 @@ impl JwtAuthenticator {
         if !self.algorithms.contains(&header.alg) || !valid_critical_header(&raw_header) {
             return Err(invalid());
         }
-        for issuer in &self.issuers {
-            let Ok(keys) = self.keys(issuer, &header).await else {
-                continue;
-            };
+        // The unverified `iss` only selects which trusted key set to verify
+        // against; the claim is re-checked after signature verification.
+        let issuer = self
+            .issuers
+            .iter()
+            .find(|issuer| unverified_issuer(token).as_deref() == Some(issuer.name.as_str()))
+            .ok_or_else(invalid)?;
+        {
+            let keys = self.keys(issuer, &header).await?;
             let mut candidates = keys.keys.iter().filter(|key| compatible(key, &header));
-            let Some(jwk) = candidates.next() else {
-                continue;
-            };
+            let jwk = candidates.next().ok_or_else(invalid)?;
             if candidates.next().is_some() {
-                continue;
+                return Err(invalid());
             }
-            let Ok(key) = DecodingKey::from_jwk(jwk) else {
-                continue;
-            };
+            let key = DecodingKey::from_jwk(jwk).map_err(|_| invalid())?;
             let mut validation = Validation::new(header.alg);
             // Keep signature/algorithm verification enabled. Registered claims are
             // checked below using raw JSON numbers: the library rounds NumericDate
@@ -242,21 +243,17 @@ impl JwtAuthenticator {
             validation.validate_exp = false;
             validation.validate_nbf = false;
             validation.validate_aud = false;
-            let Ok(data) = decode::<Value>(token, &key, &validation) else {
-                continue;
-            };
+            let data = decode::<Value>(token, &key, &validation).map_err(|_| invalid())?;
             if !valid_claims(&data.claims, &issuer.name, &self.audience, (self.clock)()) {
-                continue;
+                return Err(invalid());
             }
-            let Some(subject) = data
+            let subject = data
                 .claims
                 .get("sub")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            return Ok(AuthContext {
+                .ok_or_else(invalid)?;
+            Ok(AuthContext {
                 subject: subject.to_owned(),
                 issuer: issuer.name.clone(),
                 audience: self.audience.clone(),
@@ -271,10 +268,17 @@ impl JwtAuthenticator {
                     .get("client_id")
                     .and_then(Value::as_str)
                     .map(str::to_owned),
-            });
+            })
         }
-        Err(invalid())
     }
+}
+
+/// The `iss` claim read from the unverified payload, used only to pick a key set.
+fn unverified_issuer(token: &str) -> Option<String> {
+    let payload = token.split('.').nth(1)?;
+    let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
+    let claims: Value = serde_json::from_slice(&bytes).ok()?;
+    claims.get("iss")?.as_str().map(str::to_owned)
 }
 
 impl Authenticator for JwtAuthenticator {
@@ -605,6 +609,54 @@ mod tests {
                 "exp={exp}, nbf={nbf}"
             );
         }
+    }
+    struct CountingKeys {
+        keys: String,
+        calls: std::sync::Mutex<Vec<String>>,
+    }
+    impl JwksFetcher for CountingKeys {
+        fn fetch<'a>(&'a self, endpoint: &'a Url) -> JwksFuture<'a> {
+            self.calls.lock().unwrap().push(endpoint.to_string());
+            Box::pin(std::future::ready(Ok(self.keys.clone())))
+        }
+    }
+    #[tokio::test]
+    async fn issuer_is_selected_from_the_iss_claim_before_fetching_keys() {
+        let fixtures: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/jwt.json")).unwrap();
+        let config = crate::config::parse_config(
+            &include_str!("../../tests/fixtures/auth-config.toml").replace(
+                "trusted_issuers = [\"https://idp.example.com/o/sb/\"]",
+                "trusted_issuers = [\"https://first.example/\", \"https://idp.example.com/o/sb/\"]",
+            ),
+        )
+        .unwrap();
+        let fetcher = Arc::new(CountingKeys {
+            keys: fixtures["jwks"].to_string(),
+            calls: std::sync::Mutex::new(Vec::new()),
+        });
+        let auth = JwtAuthenticator::with_fetcher(
+            &config.auth,
+            Arc::clone(&fetcher) as Arc<dyn JwksFetcher>,
+        )
+        .unwrap();
+        assert!(
+            auth.authenticate(Some(&signed(&claims(), Algorithm::RS256)))
+                .await
+                .is_ok()
+        );
+        assert_eq!(
+            *fetcher.calls.lock().unwrap(),
+            vec!["https://idp.example.com/o/sb/.well-known/jwks.json".to_owned()]
+        );
+        let mut foreign = claims();
+        foreign["iss"] = json!("https://unknown.example/");
+        assert!(
+            auth.authenticate(Some(&signed(&foreign, Algorithm::RS256)))
+                .await
+                .is_err()
+        );
+        assert_eq!(fetcher.calls.lock().unwrap().len(), 1);
     }
     #[tokio::test]
     async fn es256_requires_p256_curve_metadata() {

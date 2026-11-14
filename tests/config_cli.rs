@@ -152,9 +152,10 @@ fn interactive_edits_arrays_optional_paths_and_typed_fields() {
         .spawn()
         .unwrap();
     // Accept through auth.discovery_authorization_server, then exercise numeric,
-    // array, optional-path and boolean answers, including invalid retries.
+    // array, optional-path and boolean answers, including invalid retries. The
+    // empty answer after the algorithms accepts auth.allow_insecure_issuers.
     let answers = format!(
-        "{}-1\n60\n[\"invalid-algorithm\"]\n[\"RS256\"]\n[]\n/tmp/custom.sqlite\nyes\ntrue\n[1]\n[\"**/*.tmp\"]\n{}",
+        "{}-1\n60\n[\"invalid-algorithm\"]\n[\"RS256\"]\n\n[]\n/tmp/custom.sqlite\nyes\ntrue\n[1]\n[\"**/*.tmp\"]\n{}",
         "\n".repeat(8),
         "\n".repeat(100)
     );

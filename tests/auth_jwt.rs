@@ -83,7 +83,7 @@ async fn rejects_signed_invalid_claims_and_signatures() {
 }
 #[tokio::test]
 async fn production_never_accepts_development_scope_claims() {
-    let auth = build_authenticator(&parse_config(CONFIG).unwrap());
+    let auth = build_authenticator(&parse_config(CONFIG).unwrap()).unwrap();
     assert!(
         auth.authenticate(Some("Bearer scope=vault:read admin"))
             .await
@@ -193,7 +193,8 @@ async fn multiple_trusted_issuers_are_verified_exactly() {
             .issuer,
         "https://second.example/"
     );
-    assert_eq!(fetcher.calls.load(Ordering::SeqCst), 2);
+    // The iss claim selects the key set, so only the second issuer is fetched.
+    assert_eq!(fetcher.calls.load(Ordering::SeqCst), 1);
     assert!(
         auth.authenticate(Some(&header("wrong_issuer")))
             .await

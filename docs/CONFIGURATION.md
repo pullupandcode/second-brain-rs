@@ -88,6 +88,7 @@ Markdown paths, and filesystem policy/symlink checks apply independently of scop
 | `jwks_cache_ttl_seconds` | Required nonnegative integer | Successful public-key cache lifetime; `0` disables cache reuse. |
 | `jwt_algorithms` | `["RS256"]` | Nonempty allowlist containing only `RS256` and/or `ES256`. Select algorithms actually emitted by your provider. |
 | `development_default_scopes` | `[]` | Fallback scope names in development mode when no known explicit scope is parsed. Ignored for JWT grants. Unknown names are discarded. |
+| `allow_insecure_issuers` | `false` | In `jwt` mode, `http://` values in `trusted_issuers` or `discovery_authorization_server` are rejected unless this is `true`. Intended for local tests only; a startup warning is logged when set. |
 
 The server derives the JWKS URL by resolving `.well-known/jwks.json` against each
 configured issuer. It does not read OIDC discovery's `jwks_uri`, and there is no

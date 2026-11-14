@@ -34,7 +34,11 @@ fn main() -> anyhow::Result<()> {
 
 async fn serve(config: ServerConfig) -> anyhow::Result<()> {
     let listen = config.listen.clone();
-    let authenticator = build_authenticator(&config);
+    for warning in config.startup_warnings() {
+        tracing::warn!(%warning, "configuration warning");
+    }
+    let authenticator =
+        build_authenticator(&config).context("failed to initialize the authenticator")?;
     let config = Arc::new(config);
     let runtime = Runtime::create(Arc::clone(&config))
         .await

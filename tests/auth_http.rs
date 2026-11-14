@@ -109,7 +109,7 @@ async fn app_with_options(
         .unwrap()
         .clone_into(&mut config.state_path);
     config.index.sqlite_path = ":memory:".into();
-    let authenticator = build_authenticator(&config);
+    let authenticator = build_authenticator(&config).unwrap();
     let config = Arc::new(config);
     let runtime = Runtime::create(Arc::clone(&config)).await.unwrap();
     let handler = SecondBrainHandler::new(&config, runtime);
@@ -145,7 +145,7 @@ async fn rpc(
 async fn real_jwks_client_verifies_both_algorithms_and_caches_keys() {
     let (idp, calls) = idp().await;
     let issuer = format!("{}/issuer/", idp.base);
-    let auth = build_authenticator(&config(&issuer));
+    let auth = build_authenticator(&config(&issuer)).unwrap();
     for alg in [Algorithm::RS256, Algorithm::ES256] {
         let header = format!("Bearer {}", token(&issuer, "vault:read", alg));
         assert_eq!(
@@ -248,7 +248,7 @@ async fn jwks_network_failures_redirects_and_oversized_responses_are_denied() {
         );
         let server = serve(router).await;
         let issuer = format!("{}/issuer/", server.base);
-        let auth = build_authenticator(&config(&issuer));
+        let auth = build_authenticator(&config(&issuer)).unwrap();
         let header = format!("Bearer {}", token(&issuer, "admin", Algorithm::RS256));
         assert_eq!(
             auth.authenticate(Some(&header)).await.unwrap_err().message,
@@ -272,7 +272,7 @@ async fn jwks_exact_payload_limit_is_accepted_over_http() {
     );
     let server = serve(router).await;
     let issuer = format!("{}/issuer/", server.base);
-    let auth = build_authenticator(&config(&issuer));
+    let auth = build_authenticator(&config(&issuer)).unwrap();
     let header = format!("Bearer {}", token(&issuer, "vault:read", Algorithm::RS256));
     assert!(auth.authenticate(Some(&header)).await.is_ok());
 }
