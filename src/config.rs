@@ -126,6 +126,8 @@ pub struct IndexConfig {
     pub ignored_globs: Vec<String>,
     /// Paths softly excluded from direct reads, indexing and listings (not write-blocking).
     pub blocked_paths: Vec<String>,
+    /// Seconds between background scans for external vault changes (0 disables).
+    pub refresh_interval_seconds: u64,
 }
 
 /// Write configuration.
@@ -282,6 +284,7 @@ struct RawIndex {
     ignored_globs: Vec<String>,
     #[serde(default)]
     blocked_paths: Vec<String>,
+    refresh_interval_seconds: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -434,6 +437,7 @@ impl RawConfig {
                 watcher_polling: self.index.watcher_polling,
                 ignored_globs: self.index.ignored_globs,
                 blocked_paths: index_blocked_paths,
+                refresh_interval_seconds: self.index.refresh_interval_seconds.unwrap_or(30),
             },
             writes: WritesConfig {
                 cooldown_seconds: self.writes.cooldown_seconds,
@@ -781,6 +785,25 @@ mod tests {
                 .startup_warnings()
                 .iter()
                 .any(|m| m.contains("allow_insecure_issuers"))
+        );
+    }
+
+    #[test]
+    fn index_refresh_interval_defaults_to_30_and_accepts_zero() {
+        assert_eq!(
+            parse_config(MINIMAL)
+                .unwrap()
+                .index
+                .refresh_interval_seconds,
+            30
+        );
+        let src = MINIMAL.replace(
+            "watcher_polling = false",
+            "watcher_polling = false\nrefresh_interval_seconds = 0",
+        );
+        assert_eq!(
+            parse_config(&src).unwrap().index.refresh_interval_seconds,
+            0
         );
     }
 

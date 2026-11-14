@@ -106,9 +106,10 @@ Configure the access token's `scope` claim with the exact names required by
 | Key | Required/default | Meaning |
 |---|---|---|
 | `sqlite_path` | `{state_path}/index.sqlite` | Index database path. `":memory:"` makes only the index ephemeral; the audit store still uses state. |
-| `watcher_polling` | Required Boolean | Compatibility option only. No native or polling background watcher is implemented. |
+| `watcher_polling` | Required Boolean | Compatibility option only; change detection is controlled by `refresh_interval_seconds`. |
 | `ignored_globs` | Required string array | Exclude matching paths from reader/list/index operations. Direct `read_note` is also affected. |
 | `blocked_paths` | `[]` | Additional soft exclusions for direct reads, listings and index operations; not a write prohibition. |
+| `refresh_interval_seconds` | `30` | Interval of a background scan that compares note modification times and sizes with the last index build and rebuilds the index when they differ, so edits made outside the server become searchable. `0` disables the scan; the index then refreshes only at startup and after server mutations. |
 
 The index is rebuilt at startup and after successful runtime mutations. External
 filesystem edits do not automatically refresh it. Restart to perform a full

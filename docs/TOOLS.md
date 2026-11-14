@@ -80,7 +80,7 @@ Returns an array of `{path,type}` entries, where type is `file` or `directory`.
 
 Returns an array of hits with `path`, optional `title`, `tags`, `aliases`, and `currentSha256`.
 
-`query: ""` lists indexed notes. Nonempty queries are first evaluated as SQLite FTS5 syntax (operators such as `AND`, `OR`, `NOT`, and `prefix*` work); if FTS5 rejects the query, it is retried with every whitespace-separated term as a literal quoted phrase, all required, so `hello-world` or `c++` search for those exact terms. `invalid_query` is returned only when both forms fail. This is not semantic/vector search. `filters` supports string `folder` and `tag` values (tag without `#`). Search uses the index, not a fresh filesystem read; external edits require restart to guarantee a refresh.
+`query: ""` lists indexed notes. Nonempty queries are first evaluated as SQLite FTS5 syntax (operators such as `AND`, `OR`, `NOT`, and `prefix*` work); if FTS5 rejects the query, it is retried with every whitespace-separated term as a literal quoted phrase, all required, so `hello-world` or `c++` search for those exact terms. `invalid_query` is returned only when both forms fail. This is not semantic/vector search. `filters` supports string `folder` and `tag` values (tag without `#`). Search uses the index, not a fresh filesystem read; external edits are picked up by the periodic change scan (`index.refresh_interval_seconds`, default 30 seconds), at startup, and after server mutations.
 
 ### `get_backlinks`
 

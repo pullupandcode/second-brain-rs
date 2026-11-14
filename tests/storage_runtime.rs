@@ -193,3 +193,49 @@ async fn state_files_are_private() {
     assert_eq!(mode(&state.join("index.sqlite")), 0o600, "index");
     assert_eq!(mode(&state.join("write-audit.sqlite")), 0o600, "audit");
 }
+
+#[tokio::test]
+async fn external_edits_become_searchable_without_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Arc::try_unwrap(config(dir.path())).ok().unwrap();
+    config.index.refresh_interval_seconds = 1;
+    tokio::fs::create_dir_all(&config.vault_path).await.unwrap();
+    let vault = std::path::PathBuf::from(&config.vault_path);
+    let runtime = Runtime::create(Arc::new(config)).await.unwrap();
+    tokio::fs::write(vault.join("new.md"), "# New\n\nzebra crossing")
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let hits = runtime
+            .dispatch(
+                &actor(),
+                "search",
+                json!({"query":"zebra"}).as_object().unwrap(),
+            )
+            .await
+            .unwrap();
+        if hits.as_array().is_some_and(|hits| !hits.is_empty()) {
+            assert_eq!(hits[0]["path"], "new.md");
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "external edit never indexed"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
+#[tokio::test]
+async fn refresh_task_does_not_keep_runtime_alive() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Arc::try_unwrap(config(dir.path())).ok().unwrap();
+    config.index.refresh_interval_seconds = 1;
+    tokio::fs::create_dir_all(&config.vault_path).await.unwrap();
+    let runtime = Runtime::create(Arc::new(config)).await.unwrap();
+    let weak = Arc::downgrade(&runtime);
+    drop(runtime);
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert!(weak.upgrade().is_none());
+}

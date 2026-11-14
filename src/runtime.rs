@@ -85,7 +85,13 @@ pub struct Runtime {
     audit: Arc<VaultWriteAuditStore>,
     framework: Framework,
     framework_mutation_lock: tokio::sync::Mutex<()>,
+    /// Stat snapshot of the vault at the last successful rebuild.
+    last_fingerprint: tokio::sync::Mutex<Option<Fingerprint>>,
 }
+
+/// `(path, modified nanos since epoch, length)` per indexed note, sorted by path.
+/// Pre-epoch or unreadable timestamps fingerprint as zero.
+type Fingerprint = Vec<(String, u128, u64)>;
 
 impl std::fmt::Debug for Runtime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -176,8 +182,10 @@ impl Runtime {
             audit,
             framework,
             framework_mutation_lock: tokio::sync::Mutex::new(()),
+            last_fingerprint: tokio::sync::Mutex::new(None),
         });
         runtime.cold_rebuild().await?;
+        spawn_refresh_task(&runtime);
         Ok(runtime)
     }
 
@@ -223,6 +231,7 @@ impl Runtime {
         // cannot publish after a newer one following overlapping mutations.
         let _refresh = self.index_refresh.lock().await;
         let files = self.reader.list_folder("", true).await?;
+        let fingerprint = fingerprint_entries(Path::new(&self.config.vault_path), &files).await;
         let mut notes = Vec::with_capacity(files.len());
         for entry in files {
             let read = self.reader.read_note(&entry.path).await?;
@@ -241,7 +250,27 @@ impl Runtime {
         let conflicts = scan_conflicts(Path::new(&self.config.vault_path), &self.policy).await?;
         let index = Arc::clone(&self.index);
         tokio::task::spawn_blocking(move || index.rebuild(&notes, &conflicts)).await??;
+        *self.last_fingerprint.lock().await = Some(fingerprint);
         Ok(())
+    }
+
+    /// Rebuild only when the vault's stat fingerprint differs from the last rebuild.
+    // cancel-safe: a cancelled scan leaves the previous fingerprint and index intact.
+    async fn refresh_if_changed(&self) {
+        let files = match self.reader.list_folder("", true).await {
+            Ok(files) => files,
+            Err(error) => {
+                tracing::warn!(%error, "index refresh scan failed");
+                return;
+            }
+        };
+        let current = fingerprint_entries(Path::new(&self.config.vault_path), &files).await;
+        if self.last_fingerprint.lock().await.as_ref() == Some(&current) {
+            return;
+        }
+        if let Err(error) = self.cold_rebuild().await {
+            tracing::error!(%error, "index refresh after external change failed");
+        }
     }
 
     /// Dispatch a read tool call, returning its structured result value.
@@ -549,6 +578,49 @@ impl Runtime {
         }
         cleaned
     }
+}
+
+/// Stat every listed note. Unreadable entries fingerprint as zero so a later
+/// successful stat registers as a change.
+async fn fingerprint_entries(
+    vault_root: &Path,
+    files: &[crate::vault::reader::FolderEntry],
+) -> Fingerprint {
+    let mut fingerprint = Vec::with_capacity(files.len());
+    for entry in files {
+        let (modified, len) = tokio::fs::metadata(vault_root.join(&entry.path))
+            .await
+            .map_or((0, 0), |meta| {
+                let modified = meta
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos());
+                (modified, meta.len())
+            });
+        fingerprint.push((entry.path.clone(), modified, len));
+    }
+    fingerprint.sort();
+    fingerprint
+}
+
+/// Poll for external vault changes without keeping the runtime alive.
+fn spawn_refresh_task(runtime: &Arc<Runtime>) {
+    let seconds = runtime.config.index.refresh_interval_seconds;
+    if seconds == 0 {
+        return;
+    }
+    let weak = Arc::downgrade(runtime);
+    tokio::spawn(async move {
+        let interval = std::time::Duration::from_secs(seconds);
+        loop {
+            tokio::time::sleep(interval).await;
+            let Some(runtime) = weak.upgrade() else {
+                break;
+            };
+            runtime.refresh_if_changed().await;
+        }
+    });
 }
 
 async fn effective_paths(config: &ServerConfig, load: &SkillLoad) -> Vec<String> {

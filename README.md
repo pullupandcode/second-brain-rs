@@ -88,9 +88,10 @@ requires `skills:read`. Reload updates prompts and the shared privacy policy.
 
 ## Reference limits and deliberate differences
 
-- The index rebuilds at startup and after server mutations. External edits need
-  a restart or subsequent rebuild to refresh search; background watching is not
-  implemented. The `watcher_polling` setting is retained for compatibility.
+- The index rebuilds at startup, after server mutations, and when a periodic
+  scan (`index.refresh_interval_seconds`, default 30 seconds) finds notes whose
+  modification time or size changed. There is no native file-system watcher;
+  `watcher_polling` is retained for compatibility.
 - `capture_default_pattern` is parsed but unused by the reference runtime.
   Captures create records; daily appends are explicit operations.
 - Framework field/default declarations are exposed, but required-field validation

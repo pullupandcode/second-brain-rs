@@ -11,6 +11,7 @@
 - Select the trusted issuer from the token's `iss` claim before fetching keys, so tokens for other issuers never trigger a JWKS fetch.
 - Create the state directory as `0700` and the index, audit and archive SQLite files as `0600` on Unix.
 - Merge record template frontmatter into the generated block instead of emitting two frontmatter blocks; reject templates whose frontmatter cannot be merged (`unsupported_frontmatter`).
+- Refresh the index when a periodic scan (`index.refresh_interval_seconds`, default 30) detects notes changed outside the server.
 
 - Add `config` generation with `--default`, `--lyt`, `--para`, and `--interactive`/`-i`, validated field prompts and overwrite protection.
 

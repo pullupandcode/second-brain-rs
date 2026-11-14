@@ -26,7 +26,7 @@ development_default_scopes = []
 
 [index]
 # sqlite_path = "/path/to/state/index.sqlite" # default: {state_path}/index.sqlite
-# Compatibility setting: no background watcher is implemented.
+# Compatibility setting; see refresh_interval_seconds for change detection.
 watcher_polling = false
 ignored_globs = [
     ".obsidian/workspace*",
@@ -36,6 +36,9 @@ ignored_globs = [
 ]
 # Search/list exclusions; these are not a write prohibition.
 blocked_paths = []
+# Seconds between background scans for notes changed outside the server
+# (Obsidian, sync). A change triggers an index rebuild. 0 disables scanning.
+refresh_interval_seconds = 30
 
 [security]
 # Vault-relative hard denylist for ordinary reads, writes and framework access.
