@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Refuse `update_frontmatter` on notes whose frontmatter uses YAML outside the supported subset (`unsupported_frontmatter`) instead of silently rewriting it.
+- Retry search queries that FTS5 rejects (for example `hello-world` or `c++`) as literal terms, and report a still-invalid query as `invalid_query` instead of an internal error.
 
 - Add `config` generation with `--default`, `--lyt`, `--para`, and `--interactive`/`-i`, validated field prompts and overwrite protection.
 

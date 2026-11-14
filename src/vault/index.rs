@@ -36,6 +36,9 @@ pub enum IndexError {
     /// JSON (de)serialization error.
     #[error("index serialization error")]
     Json(#[from] serde_json::Error),
+    /// The search query was rejected by FTS5 both as raw syntax and as literal terms.
+    #[error("index query error")]
+    Query,
 }
 
 /// A note to index.
@@ -233,19 +236,31 @@ impl VaultIndex {
             ))
         };
 
-        let rows: Vec<(String, Option<String>, String, String, String)> = if trimmed.is_empty() {
+        let rows: Vec<SearchRow> = if trimmed.is_empty() {
             let mut stmt = guard.prepare(
                 "SELECT path, title, tags_json, aliases_json, sha256 FROM notes ORDER BY path",
             )?;
             stmt.query_map([], row_map)?.collect::<Result<_, _>>()?
         } else {
-            let mut stmt = guard.prepare(
-                "SELECT path, title, tags_json, aliases_json, sha256 FROM notes
-                 WHERE path IN (SELECT path FROM note_fts WHERE note_fts MATCH ?1)
-                 ORDER BY path",
-            )?;
-            stmt.query_map(params![trimmed], row_map)?
-                .collect::<Result<_, _>>()?
+            let match_rows = |query: &str| -> rusqlite::Result<Vec<SearchRow>> {
+                let mut stmt = guard.prepare(
+                    "SELECT path, title, tags_json, aliases_json, sha256 FROM notes
+                     WHERE path IN (SELECT path FROM note_fts WHERE note_fts MATCH ?1)
+                     ORDER BY path",
+                )?;
+                stmt.query_map(params![query], row_map)?.collect()
+            };
+            // FTS5 reports query syntax problems as the generic SQLITE_ERROR code.
+            // Treat the input as literal terms before giving up on it.
+            match match_rows(trimmed) {
+                Ok(rows) => rows,
+                Err(rusqlite::Error::SqliteFailure(error, _))
+                    if error.code == rusqlite::ErrorCode::Unknown =>
+                {
+                    match_rows(&literal_query(trimmed)).map_err(|_| IndexError::Query)?
+                }
+                Err(error) => return Err(error.into()),
+            }
         };
 
         let folder = filters
@@ -372,6 +387,18 @@ impl VaultIndex {
     }
 }
 
+type SearchRow = (String, Option<String>, String, String, String);
+
+/// Rewrite a free-text query as FTS5 phrase terms so punctuation is matched
+/// literally: every whitespace-separated token becomes a quoted phrase.
+pub(crate) fn literal_query(query: &str) -> String {
+    query
+        .split_whitespace()
+        .map(|token| format!("\"{}\"", token.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// If `path` is a sync-conflict file (`foo.sync-conflict-XXX.md`), return its
 /// canonical sibling (`foo.md`).
 #[must_use]
@@ -447,6 +474,40 @@ mod tests {
             hits.iter().map(|h| h.path.clone()).collect::<Vec<_>>(),
             vec!["Notes/rock.md"]
         );
+    }
+
+    #[test]
+    fn literal_query_quotes_each_token() {
+        assert_eq!(literal_query("hello-world c++"), "\"hello-world\" \"c++\"");
+        assert_eq!(literal_query("say \"hi"), "\"say\" \"\"\"hi\"");
+    }
+
+    #[test]
+    fn punctuation_queries_fall_back_to_literal_search() {
+        let idx = index();
+        idx.rebuild(
+            &[
+                note("a.md", "the hello-world program in c++", &[], &[]),
+                note("b.md", "hello there", &[], &[]),
+            ],
+            &[],
+        )
+        .unwrap();
+        for (query, expected) in [
+            ("hello-world", vec!["a.md"]),
+            ("c++", vec!["a.md"]),
+            ("\"unterminated", Vec::<&str>::new()),
+            ("hello*", vec!["a.md", "b.md"]),
+            ("hello AND", Vec::<&str>::new()),
+        ] {
+            let hits: Vec<String> = idx
+                .search(query, &SearchFilters::default())
+                .unwrap()
+                .into_iter()
+                .map(|hit| hit.path)
+                .collect();
+            assert_eq!(hits, expected, "{query}");
+        }
     }
 
     #[test]

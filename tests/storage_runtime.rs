@@ -146,3 +146,25 @@ async fn malformed_mutation_inputs_do_not_create_files_or_audit_success() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn hyphenated_search_terms_are_not_internal_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path());
+    tokio::fs::create_dir_all(&config.vault_path).await.unwrap();
+    tokio::fs::write(
+        format!("{}/dash.md", config.vault_path),
+        "# Dash\n\nthe hello-world program",
+    )
+    .await
+    .unwrap();
+    let runtime = Runtime::create(config).await.unwrap();
+    let hits = runtime
+        .dispatch(
+            "search",
+            json!({"query":"hello-world"}).as_object().unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(hits[0]["path"], "dash.md");
+}

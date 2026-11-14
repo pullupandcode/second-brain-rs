@@ -512,7 +512,16 @@ impl Runtime {
     }
 
     fn index_error(&self, error: &crate::vault::index::IndexError) -> DispatchError {
-        DispatchError::Internal(self.sanitize(&error.to_string()))
+        use crate::vault::index::IndexError;
+        match error {
+            IndexError::Query => DispatchError::Coded {
+                code: "invalid_query",
+                message: "Search query is invalid".to_owned(),
+            },
+            IndexError::Sqlite(_) | IndexError::Json(_) => {
+                DispatchError::Internal(self.sanitize(&error.to_string()))
+            }
+        }
     }
 
     /// Strip absolute vault/state/index paths from a message before it reaches
