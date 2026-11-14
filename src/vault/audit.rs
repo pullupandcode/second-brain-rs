@@ -140,6 +140,7 @@ impl VaultWriteAuditStore {
     /// # Errors
     /// Returns an error if SQLite cannot open or initialize the database.
     pub fn open(path: &Path) -> Result<Self, AuditError> {
+        super::private::private_file(path)?;
         let db = Connection::open(path)?;
         db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;
 CREATE TABLE IF NOT EXISTS write_audit(id INTEGER PRIMARY KEY AUTOINCREMENT,operation TEXT NOT NULL CHECK(operation IN ('create_note','replace_note','update_frontmatter','replace_section_by_marker','delete_note','hard_delete_note')),path TEXT NOT NULL,base_sha256 TEXT,result_sha256 TEXT NOT NULL,metadata_json TEXT NOT NULL DEFAULT '{}',created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));
@@ -320,6 +321,7 @@ async fn archive_at(
         {
             Ok(reservation) => {
                 drop(reservation);
+                super::private::private_file(&destination)?;
                 break;
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {

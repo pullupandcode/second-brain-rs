@@ -176,3 +176,20 @@ async fn hyphenated_search_terms_are_not_internal_errors() {
         .unwrap();
     assert_eq!(hits[0]["path"], "dash.md");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn state_files_are_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Arc::try_unwrap(config(dir.path())).ok().unwrap();
+    config.index.sqlite_path = format!("{}/index.sqlite", config.state_path);
+    tokio::fs::create_dir_all(&config.vault_path).await.unwrap();
+    let state = std::path::PathBuf::from(&config.state_path);
+    let _runtime = Runtime::create(Arc::new(config)).await.unwrap();
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&state), 0o700, "state dir");
+    assert_eq!(mode(&state.join("index.sqlite")), 0o600, "index");
+    assert_eq!(mode(&state.join("write-audit.sqlite")), 0o600, "audit");
+}

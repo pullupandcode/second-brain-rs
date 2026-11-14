@@ -52,7 +52,7 @@ folder layouts are controlled by the schema, not by extra TOML keys.
 | `listen` | Required string | Socket address, e.g. `127.0.0.1:3000`. No TLS listener is built in. Development mode restricts its host to loopback. |
 | `public_base_url` | Required HTTP(S) URL | Externally reachable resource origin, e.g. `https://brain.example.com`. Used in discovery and proxy Host validation. Prefer an origin without a path prefix. |
 | `vault_path` | Required string | Existing Markdown vault root. The process needs read access and, for mutation workflows, write access. |
-| `state_path` | Required string | Writable runtime directory, created at startup. Keep outside the vault and its sync rules. |
+| `state_path` | Required string | Writable runtime directory, created at startup. Keep outside the vault and its sync rules. On Unix the directory is set to mode `0700` and the index, audit and archive databases to `0600`, because the index holds full note content. |
 
 Use absolute filesystem paths for services. Relative filesystem paths, including
 the config argument, resolve from the **working directory**, not from the TOML

@@ -100,6 +100,7 @@ impl Runtime {
     /// [`RuntimeError`] on filesystem, read, or index failure.
     pub async fn create(config: Arc<ServerConfig>) -> Result<Arc<Self>, RuntimeError> {
         tokio::fs::create_dir_all(&config.state_path).await?;
+        crate::vault::private::private_dir(Path::new(&config.state_path))?;
         if config.index.sqlite_path != ":memory:"
             && let Some(parent) = Path::new(&config.index.sqlite_path).parent()
         {
@@ -527,7 +528,7 @@ impl Runtime {
                 code: "invalid_query",
                 message: "Search query is invalid".to_owned(),
             },
-            IndexError::Sqlite(_) | IndexError::Json(_) => {
+            IndexError::Sqlite(_) | IndexError::Json(_) | IndexError::Io(_) => {
                 DispatchError::Internal(self.sanitize(&error.to_string()))
             }
         }

@@ -39,6 +39,9 @@ pub enum IndexError {
     /// The search query was rejected by FTS5 both as raw syntax and as literal terms.
     #[error("index query error")]
     Query,
+    /// Filesystem error preparing the database file.
+    #[error("index filesystem error")]
+    Io(#[from] std::io::Error),
 }
 
 /// A note to index.
@@ -141,6 +144,9 @@ impl VaultIndex {
         sqlite_path: &str,
         blocked_paths: PathPolicy,
     ) -> Result<Self, IndexError> {
+        if sqlite_path != ":memory:" {
+            super::private::private_file(std::path::Path::new(sqlite_path))?;
+        }
         let connection = Connection::open(sqlite_path)?;
         connection.execute_batch(SCHEMA)?;
         Ok(Self {
