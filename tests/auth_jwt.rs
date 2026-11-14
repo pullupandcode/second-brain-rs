@@ -143,7 +143,7 @@ async fn rollover_is_guarded_then_refreshed_and_expiry_fails_closed() {
         .unwrap();
     assert_eq!(fetcher.calls.load(Ordering::SeqCst), 2);
     *fetcher.body.lock().unwrap() = "failure".into();
-    tokio::time::advance(Duration::from_secs(3600)).await;
+    tokio::time::advance(Duration::from_hours(1)).await;
     let err = auth
         .authenticate(Some(&header("unknown_kid")))
         .await
