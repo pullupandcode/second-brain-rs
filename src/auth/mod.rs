@@ -14,11 +14,12 @@ use crate::{
 
 /// Build the authenticator selected by `config.auth.mode`.
 ///
-/// JWT mode fails closed if the verification client cannot initialize.
-#[must_use]
-pub fn build_authenticator(config: &ServerConfig) -> Arc<dyn Authenticator> {
+/// # Errors
+/// JWT mode returns the initialization failure so startup can abort instead
+/// of serving a verifier that rejects every request.
+pub fn build_authenticator(config: &ServerConfig) -> Result<Arc<dyn Authenticator>, AuthError> {
     match config.auth.mode {
-        AuthMode::Development => Arc::new(
+        AuthMode::Development => Ok(Arc::new(
             DevAuthenticator::new(
                 config
                     .auth
@@ -28,11 +29,8 @@ pub fn build_authenticator(config: &ServerConfig) -> Arc<dyn Authenticator> {
                     .collect(),
             )
             .with_audience(&config.auth.audience),
-        ),
-        AuthMode::Jwt => match jwt::JwtAuthenticator::new(&config.auth) {
-            Ok(auth) => Arc::new(auth),
-            Err(_) => Arc::new(UnavailableAuthenticator),
-        },
+        )),
+        AuthMode::Jwt => Ok(Arc::new(jwt::JwtAuthenticator::new(&config.auth)?)),
     }
 }
 
@@ -119,12 +117,3 @@ pub trait Authenticator: Send + Sync {
 
 /// Boxed asynchronous authentication result for object-safe dispatch.
 pub type AuthFuture<'a> = Pin<Box<dyn Future<Output = Result<AuthContext, AuthError>> + Send + 'a>>;
-
-struct UnavailableAuthenticator;
-impl Authenticator for UnavailableAuthenticator {
-    fn authenticate<'a>(&'a self, _authorization: Option<&'a str>) -> AuthFuture<'a> {
-        Box::pin(std::future::ready(Err(AuthError::invalid(
-            "Invalid bearer token",
-        ))))
-    }
-}

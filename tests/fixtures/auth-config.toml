@@ -10,6 +10,8 @@ trusted_issuers = ["https://idp.example.com/o/sb/"]
 discovery_authorization_server = "https://idp.example.com/o/sb/"
 jwks_cache_ttl_seconds = 3600
 jwt_algorithms = ["RS256", "ES256"]
+# Tests replace the issuer with a loopback HTTP mock identity provider.
+allow_insecure_issuers = true
 [index]
 watcher_polling = false
 ignored_globs = []

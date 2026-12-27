@@ -50,9 +50,10 @@ needed for a workflow. `daily_note_get` is a deliberate exception to read-only
 semantics: its `vault:read` scope can create a missing daily note from a template.
 Use filesystem permissions as an additional boundary when writes must be impossible.
 
-The index rebuilds at startup and after successful server mutations. External
-edits are visible to direct reads but may leave search results stale until a
-restart or rebuild caused by another mutation. There is no background watcher.
+The index rebuilds at startup, after successful server mutations, and when the
+periodic change scan (`index.refresh_interval_seconds`, default 30 seconds)
+finds notes changed outside the server. External edits are visible to direct
+reads immediately and to search within one scan interval.
 Conflict quarantine is captured at startup; restart after resolving or creating
 external sync-conflict files to update write enforcement.
 

@@ -12,6 +12,39 @@ can be ignored: use the exact names below and verify the resulting behavior.
 used, including in development mode. Optional sections may be omitted. Start with
 one of the complete example files rather than an isolated `[auth]` fragment.
 
+## Generate a configuration
+
+```sh
+second-brain-rs config --default > config.toml
+second-brain-rs config --lyt > config.toml
+second-brain-rs config --para > config.toml
+second-brain-rs config --interactive
+# Customize a preset interactively:
+second-brain-rs config --para -i
+```
+
+`config` defaults to `--default`, which prints the production example with its
+comments. Choose at most one preset. Noninteractive output is TOML only; shell
+redirection saves it (and follows your shell's usual overwrite behavior).
+`-i`/`--interactive` asks about every field, including optional database and audit
+paths, and creates `config.toml` in the current directory. It refuses to overwrite
+an existing file. Enter keeps the displayed default; enter strings without quotes,
+arrays as TOML arrays, booleans as `true`/`false`, and integers as numbers. Invalid
+answers are retried. End-of-input cancels without creating a file.
+
+All presets retain JWT authentication, loopback listening, argument logging off,
+and the example's indexing exclusions. Replace the placeholder vault/state paths
+and identity-provider settings before starting the server.
+
+LYT selects `_meta/framework.lyt.yaml`; PARA selects `_meta/framework.para.yaml`.
+These paths are relative to your vault. The generated comments give the matching
+`framework_init` MCP call (`{"framework":"lyt"}` or `{"framework":"para"}`), which
+requires `admin` and creates the schema at the configured path. Config generation
+itself does not create vault files. The built-in LYT schema defines maps, people,
+projects, meetings and captures; PARA defines Projects, Areas, Resources and
+Archives. Daily-note locations and capture behavior remain as documented below;
+folder layouts are controlled by the schema, not by extra TOML keys.
+
 ## Listener and filesystem
 
 | Key | Required/default | Meaning |
@@ -19,7 +52,7 @@ one of the complete example files rather than an isolated `[auth]` fragment.
 | `listen` | Required string | Socket address, e.g. `127.0.0.1:3000`. No TLS listener is built in. Development mode restricts its host to loopback. |
 | `public_base_url` | Required HTTP(S) URL | Externally reachable resource origin, e.g. `https://brain.example.com`. Used in discovery and proxy Host validation. Prefer an origin without a path prefix. |
 | `vault_path` | Required string | Existing Markdown vault root. The process needs read access and, for mutation workflows, write access. |
-| `state_path` | Required string | Writable runtime directory, created at startup. Keep outside the vault and its sync rules. |
+| `state_path` | Required string | Writable runtime directory, created at startup. Keep outside the vault and its sync rules. On Unix the directory is set to mode `0700` and the index, audit and archive databases to `0600`, because the index holds full note content. |
 
 Use absolute filesystem paths for services. Relative filesystem paths, including
 the config argument, resolve from the **working directory**, not from the TOML
@@ -55,6 +88,7 @@ Markdown paths, and filesystem policy/symlink checks apply independently of scop
 | `jwks_cache_ttl_seconds` | Required nonnegative integer | Successful public-key cache lifetime; `0` disables cache reuse. |
 | `jwt_algorithms` | `["RS256"]` | Nonempty allowlist containing only `RS256` and/or `ES256`. Select algorithms actually emitted by your provider. |
 | `development_default_scopes` | `[]` | Fallback scope names in development mode when no known explicit scope is parsed. Ignored for JWT grants. Unknown names are discarded. |
+| `allow_insecure_issuers` | `false` | In `jwt` mode, `http://` values in `trusted_issuers` or `discovery_authorization_server` are rejected unless this is `true`. Intended for local tests only; a startup warning is logged when set. |
 
 The server derives the JWKS URL by resolving `.well-known/jwks.json` against each
 configured issuer. It does not read OIDC discovery's `jwks_uri`, and there is no
@@ -72,14 +106,16 @@ Configure the access token's `scope` claim with the exact names required by
 | Key | Required/default | Meaning |
 |---|---|---|
 | `sqlite_path` | `{state_path}/index.sqlite` | Index database path. `":memory:"` makes only the index ephemeral; the audit store still uses state. |
-| `watcher_polling` | Required Boolean | Compatibility option only. No native or polling background watcher is implemented. |
+| `watcher_polling` | Required Boolean | Compatibility option only; change detection is controlled by `refresh_interval_seconds`. |
 | `ignored_globs` | Required string array | Exclude matching paths from reader/list/index operations. Direct `read_note` is also affected. |
 | `blocked_paths` | `[]` | Additional soft exclusions for direct reads, listings and index operations; not a write prohibition. |
+| `refresh_interval_seconds` | `30` | Interval of a background scan that compares note modification times and sizes with the last index build and rebuilds the index when they differ, so edits made outside the server become searchable. `0` disables the scan; the index then refreshes only at startup and after server mutations. |
 
-The index is rebuilt at startup and after successful runtime mutations. External
-filesystem edits do not automatically refresh it. Restart to perform a full
-refresh; `framework_reload` and `skills_reload` have narrower responsibilities,
-not a general configuration reload contract.
+The index is rebuilt at startup, after successful runtime mutations, and when
+the periodic scan above detects notes changed outside the server. With
+`refresh_interval_seconds = 0` a restart performs the full refresh;
+`framework_reload` and `skills_reload` have narrower responsibilities, not a
+general configuration reload contract.
 
 ## Privacy: optional `[security]`
 
@@ -140,6 +176,7 @@ trash_path = "Archive/Trash"
 |---|---|---|
 | `retention_max_rows` | `0` | At startup rotate when successful-write rows exceed this count. Zero disables rotation. |
 | `archive_path` | `{state_path}/audit-archive` | Filesystem archive directory. Use the same filesystem as the live audit database. |
+| `best_effort` | `false` | When `false`, a note mutation whose audit start record cannot be persisted is refused with `audit_unavailable` and the file is left untouched. When `true`, the mutation proceeds and the failure is logged. Startup fails if the audit database is read-only. |
 
 The live audit database is always `{state_path}/write-audit.sqlite`; `sqlite_path`
 changes only the search index. Incomplete attempts defer rotation so diagnostics

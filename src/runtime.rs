@@ -12,7 +12,7 @@ use crate::{
     framework::Framework,
     skills::{LoadedSkill, SkillLoad, load_skills},
     vault::{
-        audit::{VaultWriteAuditStore, rotate_write_audit_if_needed},
+        audit::{VaultWriteAuditStore, WriteActor, rotate_write_audit_if_needed},
         index::{ConflictPair, NoteRecord, SearchFilters, VaultIndex, canonical_conflict_path},
         path::is_markdown_path,
         policy::PathPolicy,
@@ -85,7 +85,13 @@ pub struct Runtime {
     audit: Arc<VaultWriteAuditStore>,
     framework: Framework,
     framework_mutation_lock: tokio::sync::Mutex<()>,
+    /// Stat snapshot of the vault at the last successful rebuild.
+    last_fingerprint: tokio::sync::Mutex<Option<Fingerprint>>,
 }
+
+/// `(path, modified nanos since epoch, length)` per indexed note, sorted by path.
+/// Pre-epoch or unreadable timestamps fingerprint as zero.
+type Fingerprint = Vec<(String, u128, u64)>;
 
 impl std::fmt::Debug for Runtime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -100,6 +106,7 @@ impl Runtime {
     /// [`RuntimeError`] on filesystem, read, or index failure.
     pub async fn create(config: Arc<ServerConfig>) -> Result<Arc<Self>, RuntimeError> {
         tokio::fs::create_dir_all(&config.state_path).await?;
+        crate::vault::private::private_dir(Path::new(&config.state_path))?;
         if config.index.sqlite_path != ":memory:"
             && let Some(parent) = Path::new(&config.index.sqlite_path).parent()
         {
@@ -150,6 +157,7 @@ impl Runtime {
                 blocked_paths: policy.clone(),
                 quarantined_paths: conflicts.into_iter().map(|pair| pair.canonical).collect(),
                 trash_path: config.deletes.trash_path.clone(),
+                audit_best_effort: config.audit.best_effort,
             },
             Some(Arc::clone(&audit)),
         ));
@@ -159,6 +167,7 @@ impl Runtime {
             reader.clone(),
             Arc::clone(&writer),
             Arc::clone(&index),
+            Some(Arc::clone(&audit)),
         );
         let runtime = Arc::new(Self {
             config,
@@ -173,8 +182,10 @@ impl Runtime {
             audit,
             framework,
             framework_mutation_lock: tokio::sync::Mutex::new(()),
+            last_fingerprint: tokio::sync::Mutex::new(None),
         });
         runtime.cold_rebuild().await?;
+        spawn_refresh_task(&runtime);
         Ok(runtime)
     }
 
@@ -220,6 +231,7 @@ impl Runtime {
         // cannot publish after a newer one following overlapping mutations.
         let _refresh = self.index_refresh.lock().await;
         let files = self.reader.list_folder("", true).await?;
+        let fingerprint = fingerprint_entries(Path::new(&self.config.vault_path), &files).await;
         let mut notes = Vec::with_capacity(files.len());
         for entry in files {
             let read = self.reader.read_note(&entry.path).await?;
@@ -238,7 +250,27 @@ impl Runtime {
         let conflicts = scan_conflicts(Path::new(&self.config.vault_path), &self.policy).await?;
         let index = Arc::clone(&self.index);
         tokio::task::spawn_blocking(move || index.rebuild(&notes, &conflicts)).await??;
+        *self.last_fingerprint.lock().await = Some(fingerprint);
         Ok(())
+    }
+
+    /// Rebuild only when the vault's stat fingerprint differs from the last rebuild.
+    // cancel-safe: a cancelled scan leaves the previous fingerprint and index intact.
+    async fn refresh_if_changed(&self) {
+        let files = match self.reader.list_folder("", true).await {
+            Ok(files) => files,
+            Err(error) => {
+                tracing::warn!(%error, "index refresh scan failed");
+                return;
+            }
+        };
+        let current = fingerprint_entries(Path::new(&self.config.vault_path), &files).await;
+        if self.last_fingerprint.lock().await.as_ref() == Some(&current) {
+            return;
+        }
+        if let Err(error) = self.cold_rebuild().await {
+            tracing::error!(%error, "index refresh after external change failed");
+        }
     }
 
     /// Dispatch a read tool call, returning its structured result value.
@@ -248,6 +280,7 @@ impl Runtime {
     /// internal failures (already sanitized).
     pub async fn dispatch(
         &self,
+        actor: &WriteActor,
         name: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, DispatchError> {
@@ -270,13 +303,13 @@ impl Runtime {
             | "capture_for_date"
             | "daily_note_get"
             | "daily_note_append"
-            | "daily_note_repair_markers" => self.framework_tool(name, args).await,
+            | "daily_note_repair_markers" => self.framework_tool(actor, name, args).await,
             "create_note"
             | "replace_note"
             | "update_frontmatter"
             | "replace_section_by_marker"
             | "delete_note"
-            | "hard_delete_note" => self.write_tool(name, args).await,
+            | "hard_delete_note" => self.write_tool(actor, name, args).await,
             "list_write_recovery_diagnostics" => {
                 let audit = Arc::clone(&self.audit);
                 let incomplete =
@@ -301,6 +334,7 @@ impl Runtime {
     // NOT cancel-safe: serialize framework note mutations through index refresh.
     async fn framework_tool(
         &self,
+        actor: &WriteActor,
         name: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, DispatchError> {
@@ -319,7 +353,7 @@ impl Runtime {
         } else {
             None
         };
-        let result = self.framework.dispatch(name, args).await?;
+        let result = self.framework.dispatch(actor, name, args).await?;
         if mutating && self.cold_rebuild().await.is_err() {
             tracing::error!("index refresh after framework write failed");
         }
@@ -328,6 +362,7 @@ impl Runtime {
 
     async fn write_tool(
         &self,
+        actor: &WriteActor,
         name: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, DispatchError> {
@@ -336,6 +371,7 @@ impl Runtime {
             "create_note" => {
                 self.writer
                     .create_note(
+                        actor,
                         &path,
                         &require_string(args, "content")?,
                         frontmatter_arg(args, "frontmatter")?.as_ref(),
@@ -345,6 +381,7 @@ impl Runtime {
             "replace_note" => {
                 self.writer
                     .replace_note(
+                        actor,
                         &path,
                         &require_string(args, "content")?,
                         &require_string(args, "base_sha256")?,
@@ -355,6 +392,7 @@ impl Runtime {
             "update_frontmatter" => {
                 self.writer
                     .update_frontmatter(
+                        actor,
                         &path,
                         &frontmatter_arg(args, "patch")?.ok_or_else(|| {
                             DispatchError::Invalid("patch must be an object".into())
@@ -366,6 +404,7 @@ impl Runtime {
             "replace_section_by_marker" => {
                 self.writer
                     .replace_section_by_marker(
+                        actor,
                         &path,
                         &require_string(args, "marker_name")?,
                         &require_string(args, "content")?,
@@ -375,12 +414,12 @@ impl Runtime {
             }
             "delete_note" => {
                 self.writer
-                    .delete_note(&path, &require_string(args, "base_sha256")?)
+                    .delete_note(actor, &path, &require_string(args, "base_sha256")?)
                     .await?
             }
             "hard_delete_note" => {
                 self.writer
-                    .hard_delete_note(&path, &require_string(args, "base_sha256")?)
+                    .hard_delete_note(actor, &path, &require_string(args, "base_sha256")?)
                     .await?
             }
             _ => return Err(DispatchError::UnknownTool(name.into())),
@@ -512,7 +551,16 @@ impl Runtime {
     }
 
     fn index_error(&self, error: &crate::vault::index::IndexError) -> DispatchError {
-        DispatchError::Internal(self.sanitize(&error.to_string()))
+        use crate::vault::index::IndexError;
+        match error {
+            IndexError::Query => DispatchError::Coded {
+                code: "invalid_query",
+                message: "Search query is invalid".to_owned(),
+            },
+            IndexError::Sqlite(_) | IndexError::Json(_) | IndexError::Io(_) => {
+                DispatchError::Internal(self.sanitize(&error.to_string()))
+            }
+        }
     }
 
     /// Strip absolute vault/state/index paths from a message before it reaches
@@ -530,6 +578,49 @@ impl Runtime {
         }
         cleaned
     }
+}
+
+/// Stat every listed note. Unreadable entries fingerprint as zero so a later
+/// successful stat registers as a change.
+async fn fingerprint_entries(
+    vault_root: &Path,
+    files: &[crate::vault::reader::FolderEntry],
+) -> Fingerprint {
+    let mut fingerprint = Vec::with_capacity(files.len());
+    for entry in files {
+        let (modified, len) = tokio::fs::metadata(vault_root.join(&entry.path))
+            .await
+            .map_or((0, 0), |meta| {
+                let modified = meta
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos());
+                (modified, meta.len())
+            });
+        fingerprint.push((entry.path.clone(), modified, len));
+    }
+    fingerprint.sort();
+    fingerprint
+}
+
+/// Poll for external vault changes without keeping the runtime alive.
+fn spawn_refresh_task(runtime: &Arc<Runtime>) {
+    let seconds = runtime.config.index.refresh_interval_seconds;
+    if seconds == 0 {
+        return;
+    }
+    let weak = Arc::downgrade(runtime);
+    tokio::spawn(async move {
+        let interval = std::time::Duration::from_secs(seconds);
+        loop {
+            tokio::time::sleep(interval).await;
+            let Some(runtime) = weak.upgrade() else {
+                break;
+            };
+            runtime.refresh_if_changed().await;
+        }
+    });
 }
 
 async fn effective_paths(config: &ServerConfig, load: &SkillLoad) -> Vec<String> {
@@ -666,6 +757,10 @@ mod tests {
     use super::*;
     use crate::config::parse_config;
 
+    fn actor() -> WriteActor {
+        WriteActor::new("test")
+    }
+
     async fn runtime_with_vault() -> (tempfile::TempDir, Arc<Runtime>) {
         let dir = tempfile::tempdir().unwrap();
         let vault = dir.path().join("vault");
@@ -716,7 +811,10 @@ mod tests {
     async fn dispatches_read_note() {
         let (_dir, runtime) = runtime_with_vault().await;
         let args = json!({ "path": "Notes/a.md" }).as_object().unwrap().clone();
-        let value = runtime.dispatch("read_note", &args).await.unwrap();
+        let value = runtime
+            .dispatch(&actor(), "read_note", &args)
+            .await
+            .unwrap();
         assert_eq!(
             value
                 .get("currentSha256")
@@ -734,7 +832,7 @@ mod tests {
     async fn search_and_backlinks_work_and_block_private() {
         let (_dir, runtime) = runtime_with_vault().await;
         let args = json!({ "query": "fruit" }).as_object().unwrap().clone();
-        let value = runtime.dispatch("search", &args).await.unwrap();
+        let value = runtime.dispatch(&actor(), "search", &args).await.unwrap();
         let paths: Vec<&str> = value
             .as_array()
             .unwrap()
@@ -745,7 +843,10 @@ mod tests {
         assert!(!paths.iter().any(|p| p.starts_with("Private/")));
 
         let args = json!({ "path": "Notes/b" }).as_object().unwrap().clone();
-        let value = runtime.dispatch("get_backlinks", &args).await.unwrap();
+        let value = runtime
+            .dispatch(&actor(), "get_backlinks", &args)
+            .await
+            .unwrap();
         assert_eq!(
             value.pointer("/backlinks/0").and_then(Value::as_str),
             Some("Notes/a.md")
@@ -757,15 +858,15 @@ mod tests {
         let (_dir, runtime) = runtime_with_vault().await;
         let empty = Map::new();
         assert!(matches!(
-            runtime.dispatch("read_note", &empty).await,
+            runtime.dispatch(&actor(), "read_note", &empty).await,
             Err(DispatchError::Invalid(_))
         ));
         assert!(matches!(
-            runtime.dispatch("create_note", &empty).await,
+            runtime.dispatch(&actor(), "create_note", &empty).await,
             Err(DispatchError::Invalid(_))
         ));
         assert!(matches!(
-            runtime.dispatch("nope", &empty).await,
+            runtime.dispatch(&actor(), "nope", &empty).await,
             Err(DispatchError::UnknownTool(_))
         ));
     }

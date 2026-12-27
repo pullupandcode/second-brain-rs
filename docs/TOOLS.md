@@ -80,7 +80,7 @@ Returns an array of `{path,type}` entries, where type is `file` or `directory`.
 
 Returns an array of hits with `path`, optional `title`, `tags`, `aliases`, and `currentSha256`.
 
-`query: ""` lists indexed notes. Nonempty queries use SQLite FTS syntax; this is not semantic/vector search. `filters` supports string `folder` and `tag` values (tag without `#`). Search uses the index, not a fresh filesystem read; external edits require restart to guarantee a refresh.
+`query: ""` lists indexed notes. Nonempty queries are first evaluated as SQLite FTS5 syntax (operators such as `AND`, `OR`, `NOT`, and `prefix*` work); if FTS5 rejects the query, it is retried with every whitespace-separated term as a literal quoted phrase, all required, so `hello-world` or `c++` search for those exact terms. `invalid_query` is returned only when both forms fail. This is not semantic/vector search. `filters` supports string `folder` and `tag` values (tag without `#`). Search uses the index, not a fresh filesystem read; external edits are picked up by the periodic change scan (`index.refresh_interval_seconds`, default 30 seconds), at startup, and after server mutations.
 
 ### `get_backlinks`
 
@@ -182,7 +182,7 @@ Requires the current hash and respects cooldown. Existing frontmatter is not aut
 
 Merges the supplied keys into parsed frontmatter while preserving the parsed body; returns a **write** result.
 
-Values use the supported frontmatter types below. There is no null/delete-key patch operation. Unmentioned keys remain; formatting/key order can change during serialization. Use full replacement if you need to remove a field or preserve unsupported YAML constructs.
+Values use the supported frontmatter types below. There is no null/delete-key patch operation. Unmentioned keys remain; formatting/key order can change during serialization. If the existing frontmatter contains constructs outside the supported subset (nested maps, block scalars, comments, non-ASCII keys), the call fails with `unsupported_frontmatter` and the note is left untouched; use `replace_note` with the complete desired file instead. Use full replacement if you need to remove a field.
 
 ### `replace_section_by_marker`
 
@@ -202,7 +202,7 @@ For `marker_name: "summary"`, the exact markers are `<!-- mcp:section summary st
 
 Creates a schema-driven note and returns a **write** result.
 
-Requires a defined `type` and composable framework schema. `date` defaults to now; `body` defaults to empty and is appended after an optional template. A record can contain only generated frontmatter when both body and template are absent. Missing record templates are tolerated; blocked/unreadable templates are errors. Adds `type`, `title`, and UTC `date`, then overlays `fields` (which can replace those metadata values). A declared `scheduled` field is synthesized if not explicitly supplied; `meeting` attendee strings/lists become wikilinks. Other defaults and required/type declarations are descriptive, not applied/enforced. Filename tokens and examples are in [Use cases](USE_CASES.md#frameworks-and-records).
+Requires a defined `type` and composable framework schema. `date` defaults to now; `body` defaults to empty and is appended after an optional template's body. A record can contain only generated frontmatter when both body and template are absent. Missing record templates are tolerated; blocked/unreadable templates are errors. If the template itself carries frontmatter, its keys form the base of the record's single frontmatter block; a template whose frontmatter uses unsupported YAML (nested maps, block scalars, comments) fails with `unsupported_frontmatter`. On top of the template keys the server adds `type`, `title`, and UTC `date`, then overlays `fields` (which can replace those metadata values). A declared `scheduled` field is synthesized if not explicitly supplied; `meeting` attendee strings/lists become wikilinks. Other defaults and required/type declarations are descriptive, not applied/enforced. Filename tokens and examples are in [Use cases](USE_CASES.md#frameworks-and-records).
 
 ## `vault:delete`
 

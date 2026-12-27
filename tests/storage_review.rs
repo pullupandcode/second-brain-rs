@@ -3,6 +3,10 @@
 
 use second_brain_rs::vault::path::{MAX_VAULT_PATH_LEN, VaultPathError, normalize_vault_path};
 
+fn actor() -> second_brain_rs::vault::audit::WriteActor {
+    second_brain_rs::vault::audit::WriteActor::new("test")
+}
+
 #[test]
 fn rejects_windows_drive_prefixes_on_every_platform() {
     for path in [
@@ -51,19 +55,23 @@ async fn replacement_mutations_preserve_unix_permissions() {
             blocked_paths: PathPolicy::default(),
             quarantined_paths: HashSet::new(),
             trash_path: ".trash/mcp".into(),
+            audit_best_effort: false,
         },
         None,
     );
     for mode in [0o600, 0o640] {
         let path = format!("note-{mode}.md");
         let body = "<!-- mcp:section x start -->\nold\n<!-- mcp:section x end -->";
-        let created = writer.create_note(&path, body, None).await.unwrap();
+        let created = writer
+            .create_note(&actor(), &path, body, None)
+            .await
+            .unwrap();
         let absolute = dir.path().join(&path);
         tokio::fs::set_permissions(&absolute, std::fs::Permissions::from_mode(mode))
             .await
             .unwrap();
         let replaced = writer
-            .replace_note(&path, body, &created.result_sha256, None)
+            .replace_note(&actor(), &path, body, &created.result_sha256, None)
             .await
             .unwrap();
         assert_eq!(
@@ -77,6 +85,7 @@ async fn replacement_mutations_preserve_unix_permissions() {
         );
         let updated = writer
             .update_frontmatter(
+                &actor(),
                 &path,
                 &BTreeMap::from([("done".into(), FrontmatterValue::Bool(true))]),
                 &replaced.result_sha256,
@@ -93,7 +102,7 @@ async fn replacement_mutations_preserve_unix_permissions() {
             mode
         );
         writer
-            .replace_section_by_marker(&path, "x", "changed", &updated.result_sha256)
+            .replace_section_by_marker(&actor(), &path, "x", "changed", &updated.result_sha256)
             .await
             .unwrap();
         assert_eq!(

@@ -14,6 +14,7 @@ use tokio::sync::Mutex;
 use crate::{
     runtime::DispatchError,
     vault::{
+        audit::{VaultWriteAuditStore, WriteActor},
         index::{SearchFilters, VaultIndex},
         markdown::FrontmatterValue,
         path::{VaultPathError, normalize_vault_path, resolve_existing_vault_path},
@@ -30,6 +31,7 @@ pub(crate) struct Framework {
     reader: VaultReader,
     writer: Arc<VaultWriter>,
     index: Arc<VaultIndex>,
+    audit: Option<Arc<VaultWriteAuditStore>>,
     registry_lock: Mutex<()>,
 }
 
@@ -40,6 +42,7 @@ impl Framework {
         reader: VaultReader,
         writer: Arc<VaultWriter>,
         index: Arc<VaultIndex>,
+        audit: Option<Arc<VaultWriteAuditStore>>,
     ) -> Self {
         Self {
             root,
@@ -47,6 +50,7 @@ impl Framework {
             reader,
             writer,
             index,
+            audit,
             registry_lock: Mutex::new(()),
         }
     }
@@ -54,13 +58,14 @@ impl Framework {
     // NOT cancel-safe: mutations are delegated to the audited writer; callers must await completion.
     pub(crate) async fn dispatch(
         &self,
+        actor: &WriteActor,
         name: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, DispatchError> {
         match name {
-            "framework_init" => self.init(args).await,
-            "framework_register" => self.register(args).await,
-            "framework_unregister" => self.unregister(args).await,
+            "framework_init" => self.init(actor, args).await,
+            "framework_register" => self.register(actor, args).await,
+            "framework_unregister" => self.unregister(actor, args).await,
             "framework_list" => Ok(Value::Array(
                 self.registrations()
                     .await?
@@ -75,10 +80,10 @@ impl Framework {
             "framework_compose" => self.compose().await,
             "list_record_types" => Ok(json!({"recordTypes":self.record_types().await?})),
             "find_maps" => self.find_maps(args).await,
-            "create_record" => self.create_record(args).await,
-            "capture_for_date" | "inbox_capture" => self.capture(name, args).await,
+            "create_record" => self.create_record(actor, args).await,
+            "capture_for_date" | "inbox_capture" => self.capture(actor, name, args).await,
             "daily_note_get" | "daily_note_append" | "daily_note_repair_markers" => {
-                self.daily(name, args).await
+                self.daily(actor, name, args).await
             }
             _ => Err(DispatchError::UnknownTool(name.into())),
         }
@@ -154,7 +159,11 @@ impl Framework {
     }
 
     // NOT cancel-safe: publishes an atomic metadata file.
-    async fn init(&self, args: &Map<String, Value>) -> Result<Value, DispatchError> {
+    async fn init(
+        &self,
+        actor: &WriteActor,
+        args: &Map<String, Value>,
+    ) -> Result<Value, DispatchError> {
         let framework = string(args, "framework")?;
         let source = schema::materialize_preset(framework).map_err(invalid)?;
         let path = optional_string(args, "output_path")?.unwrap_or(&self.schema_path);
@@ -164,13 +173,17 @@ impl Framework {
         }
         let _guard = self.registry_lock.lock().await;
         let existed = self
-            .write_metadata(path, &source, mode == "overwrite")
+            .write_metadata(actor, "framework_init", path, &source, mode == "overwrite")
             .await?;
         Ok(json!({"path":path,"framework":framework,"created":!existed,"overwritten":existed}))
     }
 
     // NOT cancel-safe: serializes and atomically publishes the registry.
-    async fn register(&self, args: &Map<String, Value>) -> Result<Value, DispatchError> {
+    async fn register(
+        &self,
+        actor: &WriteActor,
+        args: &Map<String, Value>,
+    ) -> Result<Value, DispatchError> {
         let name = string(args, "name")?;
         let path = self.check_path(string(args, "path")?)?;
         let (canonical, _) = crate::vault::path::canonical_vault_path_for_write(&self.root, &path)
@@ -190,7 +203,8 @@ impl Framework {
             ("priority".into(), json!(priority)),
         ]));
         sort_registrations(&mut entries)?;
-        self.save_registrations(&entries).await?;
+        self.save_registrations(actor, "framework_register", &entries)
+            .await?;
         Ok(Value::Array(
             entries
                 .into_iter()
@@ -203,7 +217,11 @@ impl Framework {
     }
 
     // NOT cancel-safe: serializes and atomically publishes the registry.
-    async fn unregister(&self, args: &Map<String, Value>) -> Result<Value, DispatchError> {
+    async fn unregister(
+        &self,
+        actor: &WriteActor,
+        args: &Map<String, Value>,
+    ) -> Result<Value, DispatchError> {
         let name = string(args, "name")?;
         let _guard = self.registry_lock.lock().await;
         let mut entries = self.registrations().await?;
@@ -211,7 +229,8 @@ impl Framework {
         entries.retain(|entry| entry.get("name").and_then(Value::as_str) != Some(name));
         let removed = entries.len() != previous;
         if removed {
-            self.save_registrations(&entries).await?;
+            self.save_registrations(actor, "framework_unregister", &entries)
+                .await?;
         }
         Ok(json!({"removed":removed}))
     }
@@ -250,6 +269,8 @@ impl Framework {
     // NOT cancel-safe: publishes an atomic registry file.
     async fn save_registrations(
         &self,
+        actor: &WriteActor,
+        operation: &str,
         entries: &[Map<String, Value>],
     ) -> Result<(), DispatchError> {
         let path = "_meta/schemas.json";
@@ -258,7 +279,8 @@ impl Framework {
             serde_json::to_string_pretty(&json!({"overlays":entries}))
                 .map_err(|e| invalid(e.to_string()))?
         );
-        self.write_metadata(path, &source, true).await?;
+        self.write_metadata(actor, operation, path, &source, true)
+            .await?;
         Ok(())
     }
 

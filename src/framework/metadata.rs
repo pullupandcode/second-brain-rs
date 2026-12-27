@@ -6,13 +6,18 @@ use uuid::Uuid;
 use super::{Framework, invalid};
 use crate::{
     runtime::DispatchError,
-    vault::path::{canonical_vault_path_for_write, is_markdown_path},
+    vault::{
+        audit::WriteActor,
+        path::{canonical_vault_path_for_write, is_markdown_path},
+    },
 };
 
 impl Framework {
     // NOT cancel-safe: callers hold the framework metadata lock until publication and cleanup.
     pub(super) async fn write_metadata(
         &self,
+        actor: &WriteActor,
+        operation: &str,
         path: &str,
         source: &str,
         overwrite: bool,
@@ -20,7 +25,7 @@ impl Framework {
         let normalized = self.check_path(path)?;
         if is_markdown_path(&normalized) {
             return self
-                .write_markdown_schema(&normalized, source, overwrite)
+                .write_markdown_schema(actor, &normalized, source, overwrite)
                 .await;
         }
         if normalized.is_empty() {
@@ -30,19 +35,8 @@ impl Framework {
             .await
             .map_err(|e| invalid(e.to_string()))?;
         self.check_path(&canonical)?;
-        // Do not follow symlinks through metadata writes. This also closes aliases to blocked paths.
-        let mut component = self.root.clone();
-        for segment in normalized.split('/') {
-            component.push(segment);
-            match tokio::fs::symlink_metadata(&component).await {
-                Ok(metadata) if metadata.file_type().is_symlink() => {
-                    return Err(invalid("Metadata path contains a symlink"));
-                }
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => return Err(invalid("Metadata path could not be resolved")),
-            }
-        }
+        self.reject_symlink_components(&normalized).await?;
+        self.require_writable_audit().await?;
         let existed = tokio::fs::try_exists(&target)
             .await
             .map_err(|_| invalid("Metadata path could not be resolved"))?;
@@ -114,7 +108,97 @@ impl Framework {
             }
             Ok(()) | Err(_) => {}
         }
+        if result.is_ok() {
+            self.record_metadata_audit(actor, operation, &normalized, source, overwrite)
+                .await;
+        }
         result
+    }
+
+    /// Under the fail-closed audit policy, refuse to publish metadata the store
+    /// could not record. Mirrors the note writer's `audit_unavailable` guard.
+    async fn require_writable_audit(&self) -> Result<(), DispatchError> {
+        let Some(audit) = &self.audit else {
+            return Ok(());
+        };
+        if self.writer.audit_best_effort() {
+            return Ok(());
+        }
+        let audit = std::sync::Arc::clone(audit);
+        let probe = tokio::task::spawn_blocking(move || audit.probe_writable()).await;
+        match probe {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => {
+                tracing::error!(%error, "metadata audit store is unavailable");
+                Err(crate::vault::writer::VaultWriteError::new(
+                    "audit_unavailable",
+                    "Write audit store is unavailable",
+                )
+                .into())
+            }
+            Err(error) => {
+                tracing::error!(%error, "metadata audit probe task failed");
+                Err(crate::vault::writer::VaultWriteError::new(
+                    "audit_unavailable",
+                    "Write audit store is unavailable",
+                )
+                .into())
+            }
+        }
+    }
+
+    /// Refuse metadata paths that traverse a symlink anywhere beneath the vault
+    /// root. This also closes aliases to blocked paths.
+    async fn reject_symlink_components(&self, normalized: &str) -> Result<(), DispatchError> {
+        let mut component = self.root.clone();
+        for segment in normalized.split('/') {
+            component.push(segment);
+            match tokio::fs::symlink_metadata(&component).await {
+                Ok(metadata) if metadata.file_type().is_symlink() => {
+                    return Err(invalid("Metadata path contains a symlink"));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(invalid("Metadata path could not be resolved")),
+            }
+        }
+        Ok(())
+    }
+
+    /// Record provenance for a published metadata file. The file is already
+    /// durable, so a persistence failure is logged rather than returned.
+    async fn record_metadata_audit(
+        &self,
+        actor: &WriteActor,
+        operation: &str,
+        path: &str,
+        source: &str,
+        overwrite: bool,
+    ) {
+        use sha2::{Digest, Sha256};
+        let Some(audit) = &self.audit else {
+            return;
+        };
+        let audit = std::sync::Arc::clone(audit);
+        let actor = actor.clone();
+        let operation = operation.to_owned();
+        let path = path.to_owned();
+        let hash = hex::encode(Sha256::digest(source.as_bytes()));
+        let recorded = tokio::task::spawn_blocking(move || {
+            audit.record_metadata_write(
+                &actor,
+                &operation,
+                &path,
+                &hash,
+                &serde_json::json!({ "overwrite": overwrite }),
+            )
+        })
+        .await;
+        match recorded {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::error!(%error, "metadata audit record failed"),
+            Err(error) => tracing::error!(%error, "metadata audit task failed"),
+        }
     }
 }
 
@@ -122,6 +206,7 @@ impl Framework {
     // NOT cancel-safe: note content always uses the audited writer, even for a schema.
     async fn write_markdown_schema(
         &self,
+        actor: &WriteActor,
         path: &str,
         source: &str,
         overwrite: bool,
@@ -134,9 +219,11 @@ impl Framework {
         };
         if let Some(content) = &current {
             let base = hex::encode(Sha256::digest(content.as_bytes()));
-            self.writer.replace_note(path, source, &base, None).await?;
+            self.writer
+                .replace_note(actor, path, source, &base, None)
+                .await?;
         } else {
-            self.writer.create_note(path, source, None).await?;
+            self.writer.create_note(actor, path, source, None).await?;
         }
         Ok(current.is_some())
     }

@@ -110,6 +110,10 @@ pub struct AuthConfig {
     pub jwt_algorithms: Vec<JwtAlgorithm>,
     /// Default scopes granted to dev tokens without an explicit scope claim.
     pub development_default_scopes: Vec<Scope>,
+    /// Permit `http://` issuers in JWT mode (local testing only).
+    pub allow_insecure_issuers: bool,
+    /// Development auth was permitted on a non-loopback listener by environment override.
+    pub development_override_active: bool,
 }
 
 /// Index configuration.
@@ -124,6 +128,8 @@ pub struct IndexConfig {
     pub ignored_globs: Vec<String>,
     /// Paths softly excluded from direct reads, indexing and listings (not write-blocking).
     pub blocked_paths: Vec<String>,
+    /// Seconds between background scans for external vault changes (0 disables).
+    pub refresh_interval_seconds: u64,
 }
 
 /// Write configuration.
@@ -150,6 +156,8 @@ pub struct AuditConfig {
     pub retention_max_rows: u64,
     /// Optional archive directory (defaults to `{state}/audit-archive`).
     pub archive_path: Option<String>,
+    /// Allow a mutation to proceed when the audit start record cannot be persisted.
+    pub best_effort: bool,
 }
 
 /// Framework configuration.
@@ -345,6 +353,7 @@ struct RawAuth {
     jwks_cache_ttl_seconds: u64,
     jwt_algorithms: Option<Vec<String>>,
     development_default_scopes: Option<Vec<String>>,
+    allow_insecure_issuers: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -354,6 +363,7 @@ struct RawIndex {
     ignored_globs: Vec<String>,
     #[serde(default)]
     blocked_paths: Vec<String>,
+    refresh_interval_seconds: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -370,6 +380,7 @@ struct RawDeletes {
 struct RawAudit {
     retention_max_rows: Option<u64>,
     archive_path: Option<String>,
+    best_effort: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -408,36 +419,42 @@ impl RawDeletes {
     }
 }
 
-impl RawConfig {
-    fn validate(self) -> Result<ServerConfig, ConfigError> {
-        let public_base_url = parse_http_url(&self.public_base_url, "public_base_url")?;
-        let vault_path = expand_home(&self.vault_path);
-        let state_path = expand_home(&self.state_path);
-
-        if self.auth.trusted_issuers.is_empty() {
+impl RawAuth {
+    fn validate(self, listen: &str) -> Result<AuthConfig, ConfigError> {
+        if self.trusted_issuers.is_empty() {
             return Err(invalid("auth.trusted_issuers must not be empty"));
         }
         let trusted_issuers = self
-            .auth
             .trusted_issuers
             .iter()
             .map(|issuer| parse_http_url(issuer, "auth.trusted_issuers"))
             .collect::<Result<Vec<_>, _>>()?;
         let discovery_authorization_server = parse_http_url(
-            &self.auth.discovery_authorization_server,
+            &self.discovery_authorization_server,
             "auth.discovery_authorization_server",
         )?;
 
-        let mode = match self.auth.mode.as_deref() {
+        let mode = match self.mode.as_deref() {
             None | Some("jwt") => AuthMode::Jwt,
             Some("development") => AuthMode::Development,
             Some(_) => return Err(invalid("auth.mode must be jwt or development")),
         };
-        assert_dev_auth_is_local(&self.listen, mode)?;
+        let development_override_active = assert_dev_auth_is_local(listen, mode)?;
+        let allow_insecure_issuers = self.allow_insecure_issuers.unwrap_or(false);
+        if mode == AuthMode::Jwt
+            && !allow_insecure_issuers
+            && trusted_issuers
+                .iter()
+                .chain(std::iter::once(&discovery_authorization_server))
+                .any(|url| url.scheme() == "http")
+        {
+            return Err(invalid(
+                "auth.trusted_issuers and auth.discovery_authorization_server must use https in jwt mode unless auth.allow_insecure_issuers = true",
+            ));
+        }
 
-        let jwt_algorithms = read_jwt_algorithms(self.auth.jwt_algorithms)?;
+        let jwt_algorithms = read_jwt_algorithms(self.jwt_algorithms)?;
         let development_default_scopes = self
-            .auth
             .development_default_scopes
             .map(|list| {
                 list.iter()
@@ -445,6 +462,28 @@ impl RawConfig {
                     .collect()
             })
             .unwrap_or_default();
+
+        Ok(AuthConfig {
+            mode,
+            audience: non_empty(self.audience, "auth.audience")?,
+            trusted_issuers,
+            discovery_authorization_server,
+            jwks_cache_ttl_seconds: self.jwks_cache_ttl_seconds,
+            jwt_algorithms,
+            development_default_scopes,
+            allow_insecure_issuers,
+            development_override_active,
+        })
+    }
+}
+
+impl RawConfig {
+    fn validate(self) -> Result<ServerConfig, ConfigError> {
+        let public_base_url = parse_http_url(&self.public_base_url, "public_base_url")?;
+        let vault_path = expand_home(&self.vault_path);
+        let state_path = expand_home(&self.state_path);
+
+        let auth = self.auth.validate(&self.listen)?;
 
         let capture_default_pattern = match self.daily_note.capture_default_pattern.as_str() {
             "A" => CaptureDefaultPattern::A,
@@ -471,20 +510,13 @@ impl RawConfig {
             public_base_url,
             vault_path,
             state_path,
-            auth: AuthConfig {
-                mode,
-                audience: non_empty(self.auth.audience, "auth.audience")?,
-                trusted_issuers,
-                discovery_authorization_server,
-                jwks_cache_ttl_seconds: self.auth.jwks_cache_ttl_seconds,
-                jwt_algorithms,
-                development_default_scopes,
-            },
+            auth,
             index: IndexConfig {
                 sqlite_path,
                 watcher_polling: self.index.watcher_polling,
                 ignored_globs: self.index.ignored_globs,
                 blocked_paths: index_blocked_paths,
+                refresh_interval_seconds: self.index.refresh_interval_seconds.unwrap_or(30),
             },
             writes: WritesConfig {
                 cooldown_seconds: self.writes.cooldown_seconds,
@@ -493,6 +525,7 @@ impl RawConfig {
             audit: AuditConfig {
                 retention_max_rows: self.audit.retention_max_rows.unwrap_or(0),
                 archive_path: self.audit.archive_path,
+                best_effort: self.audit.best_effort.unwrap_or(false),
             },
             framework: FrameworkConfig { schema_path },
             daily_note: DailyNoteConfig {
@@ -584,19 +617,61 @@ fn join_path(base: &str, rest: &str) -> String {
     path.to_string_lossy().into_owned()
 }
 
-fn assert_dev_auth_is_local(listen: &str, mode: AuthMode) -> Result<(), ConfigError> {
-    if mode != AuthMode::Development
-        || std::env::var("SECOND_BRAIN_ALLOW_DEV_AUTH").as_deref() == Ok("1")
-    {
-        return Ok(());
+/// Returns whether the environment override was needed to accept the listener.
+fn assert_dev_auth_is_local(listen: &str, mode: AuthMode) -> Result<bool, ConfigError> {
+    if mode != AuthMode::Development {
+        return Ok(false);
     }
     let host = listen.rsplit_once(':').map_or(listen, |(host, _)| host);
     if matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]") {
-        Ok(())
-    } else {
-        Err(invalid(
-            "development auth requires a loopback listen address or SECOND_BRAIN_ALLOW_DEV_AUTH=1",
-        ))
+        return Ok(false);
+    }
+    if std::env::var("SECOND_BRAIN_ALLOW_DEV_AUTH").as_deref() == Ok("1") {
+        return Ok(true);
+    }
+    Err(invalid(
+        "development auth requires a loopback listen address or SECOND_BRAIN_ALLOW_DEV_AUTH=1",
+    ))
+}
+
+impl ServerConfig {
+    /// Configuration that is valid but risky. Each entry is one operator-facing
+    /// sentence; `main` logs them at warn level before binding the listener.
+    #[must_use]
+    pub fn startup_warnings(&self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        if self.auth.development_override_active {
+            warnings.push(
+                "SECOND_BRAIN_ALLOW_DEV_AUTH=1 permits development auth on a non-loopback listener; any client reaching this port can choose its own scopes"
+                    .to_owned(),
+            );
+        }
+        if self.auth.allow_insecure_issuers {
+            warnings.push(
+                "auth.allow_insecure_issuers = true: JWKS may be fetched over plain HTTP, exposing token verification to network tampering"
+                    .to_owned(),
+            );
+        }
+        for issuer in &self.auth.trusted_issuers {
+            if !issuer.path().ends_with('/') {
+                warnings.push(format!(
+                    "auth.trusted_issuers entry {issuer} has no trailing slash: the JWKS URL drops its last path segment (see docs/AUTHENTICATION.md)"
+                ));
+            }
+        }
+        if self.auth.mode == AuthMode::Jwt && self.public_base_url.scheme() == "http" {
+            warnings.push(format!(
+                "public_base_url {} is plain HTTP while auth.mode = jwt; bearer tokens must be protected by a TLS-terminating proxy",
+                self.public_base_url
+            ));
+        }
+        if self.auth.jwks_cache_ttl_seconds == 0 {
+            warnings.push(
+                "auth.jwks_cache_ttl_seconds = 0 disables key caching; every request may fetch JWKS once the 30-second refresh guard lapses"
+                    .to_owned(),
+            );
+        }
+        warnings
     }
 }
 
@@ -764,6 +839,90 @@ service_name = "custom-service""#;
             let source = format!("{MINIMAL}\n[deletes]\ntrash_path = '{path}'\n");
             assert_eq!(parse_config(&source).unwrap().deletes.trash_path, expected);
         }
+    }
+
+    #[test]
+    fn jwt_mode_rejects_http_issuers_unless_allowed() {
+        let src = MINIMAL.replace(
+            "https://idp.example.com/o/sb/",
+            "http://idp.example.com/o/sb/",
+        );
+        assert!(matches!(
+            parse_config(&src),
+            Err(ConfigError::Invalid(message)) if message.contains("allow_insecure_issuers")
+        ));
+        let allowed = src.replace("[auth]", "[auth]\nallow_insecure_issuers = true");
+        assert!(parse_config(&allowed).is_ok());
+        let dev = src.replace("[auth]", "[auth]\nmode = \"development\"");
+        assert!(parse_config(&dev).is_ok());
+    }
+
+    #[test]
+    fn startup_warnings_cover_known_footguns() {
+        let cfg = parse_config(
+            &MINIMAL
+                .replace(
+                    "https://idp.example.com/o/sb/",
+                    "https://idp.example.com/o/sb",
+                )
+                .replace(
+                    "jwks_cache_ttl_seconds = 3600",
+                    "jwks_cache_ttl_seconds = 0",
+                ),
+        )
+        .unwrap();
+        let warnings = cfg.startup_warnings().join("\n");
+        assert!(warnings.contains("trailing slash"), "{warnings}");
+        assert!(warnings.contains("jwks_cache_ttl_seconds"), "{warnings}");
+        assert!(warnings.contains("public_base_url"), "{warnings}");
+        let baseline = parse_config(MINIMAL).unwrap().startup_warnings();
+        assert_eq!(baseline.len(), 1, "{baseline:?}");
+        assert!(
+            baseline
+                .first()
+                .is_some_and(|m| m.contains("public_base_url"))
+        );
+        let insecure = parse_config(
+            &MINIMAL
+                .replace(
+                    "https://idp.example.com/o/sb/",
+                    "http://idp.example.com/o/sb/",
+                )
+                .replace("[auth]", "[auth]\nallow_insecure_issuers = true"),
+        )
+        .unwrap();
+        assert!(
+            insecure
+                .startup_warnings()
+                .iter()
+                .any(|m| m.contains("allow_insecure_issuers"))
+        );
+    }
+
+    #[test]
+    fn index_refresh_interval_defaults_to_30_and_accepts_zero() {
+        assert_eq!(
+            parse_config(MINIMAL)
+                .unwrap()
+                .index
+                .refresh_interval_seconds,
+            30
+        );
+        let src = MINIMAL.replace(
+            "watcher_polling = false",
+            "watcher_polling = false\nrefresh_interval_seconds = 0",
+        );
+        assert_eq!(
+            parse_config(&src).unwrap().index.refresh_interval_seconds,
+            0
+        );
+    }
+
+    #[test]
+    fn audit_best_effort_defaults_false_and_parses() {
+        assert!(!parse_config(MINIMAL).unwrap().audit.best_effort);
+        let src = format!("{MINIMAL}\n[audit]\nbest_effort = true\n");
+        assert!(parse_config(&src).unwrap().audit.best_effort);
     }
 
     #[test]
