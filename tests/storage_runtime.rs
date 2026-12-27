@@ -81,12 +81,12 @@ async fn startup_rotates_oversized_audit_and_new_mutations_use_configured_trash(
             .len(),
         2
     );
-    assert!(
+    assert_eq!(
         VaultWriteAuditStore::open(&audit_path)
             .unwrap()
             .list_recent_writes(None)
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        Vec::<serde_json::Value>::new()
     );
     let created = runtime
         .dispatch(
@@ -145,12 +145,12 @@ async fn malformed_mutation_inputs_do_not_create_files_or_audit_success() {
         );
     }
     assert!(!dir.path().join("vault/bad.md").exists());
-    assert!(
+    assert_eq!(
         VaultWriteAuditStore::open(&dir.path().join("state/write-audit.sqlite"))
             .unwrap()
             .list_recent_writes(None)
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        Vec::<serde_json::Value>::new()
     );
 }
 

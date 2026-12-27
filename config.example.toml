@@ -86,8 +86,9 @@ log_args = false
 # Optional OTLP/HTTP protobuf traces. Uncomment the section to configure.
 # [otlp]
 # enabled = true
-# endpoint = "https://ingest.maple.dev/v1/traces"
+# endpoint = "https://collector.example.com/v1/traces"
 # service_name = "second-brain-rs"
-# environment = "trial"
-# api_key_env = "MAPLE_INGEST_KEY"
-# api_key_header = "x-maple-ingest-key"
+# environment = "staging"
+# Set the variable to the full header value, including any Bearer prefix.
+# api_key_env = "OTLP_AUTHORIZATION"
+# api_key_header = "Authorization"

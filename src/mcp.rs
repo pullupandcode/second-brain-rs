@@ -5,9 +5,10 @@ use std::{sync::Arc, time::Instant};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler,
     model::{
-        CallToolRequestParams, CallToolResult, Content, GetPromptRequestParams, GetPromptResult,
-        ListPromptsResult, ListToolsResult, PaginatedRequestParams, Prompt, PromptMessage,
-        PromptMessageRole, ServerCapabilities, ServerInfo, Tool,
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
+        GetPromptRequestParams, GetPromptResponse, GetPromptResult, InitializeResult,
+        ListPromptsResult, ListToolsResult, PaginatedRequestParams, Prompt, PromptMessage, Role,
+        ServerCapabilities, Tool,
     },
     service::RequestContext,
 };
@@ -104,8 +105,8 @@ fn tool_to_rmcp(name: &'static str, description: &'static str, schema: Value) ->
 }
 
 impl ServerHandler for SecondBrainHandler {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(
+    fn get_info(&self) -> InitializeResult {
+        InitializeResult::new(
             ServerCapabilities::builder()
                 .enable_tools()
                 .enable_prompts()
@@ -121,7 +122,7 @@ impl ServerHandler for SecondBrainHandler {
         &self,
         request: rmcp::model::InitializeRequestParams,
         context: RequestContext<RoleServer>,
-    ) -> impl Future<Output = Result<ServerInfo, ErrorData>> + Send {
+    ) -> impl Future<Output = Result<InitializeResult, ErrorData>> + Send {
         let info = self
             .get_info()
             .with_protocol_version(request.protocol_version.clone());
@@ -168,7 +169,7 @@ impl ServerHandler for SecondBrainHandler {
         &self,
         request: GetPromptRequestParams,
         context: RequestContext<RoleServer>,
-    ) -> Result<GetPromptResult, ErrorData> {
+    ) -> Result<GetPromptResponse, ErrorData> {
         if !request_auth(&context).is_some_and(|auth| auth.scopes.contains(&Scope::SkillsRead)) {
             return Err(forbidden_scope());
         }
@@ -182,18 +183,18 @@ impl ServerHandler for SecondBrainHandler {
             .ok_or_else(|| {
                 ErrorData::new(rmcp::model::ErrorCode(-32601), "Method not found", None)
             })?;
-        Ok(GetPromptResult::new(vec![PromptMessage::new_text(
-            PromptMessageRole::User,
-            skill.content,
-        )])
-        .with_description(skill.description))
+        Ok(
+            GetPromptResult::new(vec![PromptMessage::new_text(Role::User, skill.content)])
+                .with_description(skill.description)
+                .into(),
+        )
     }
 
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, ErrorData> {
+    ) -> Result<CallToolResponse, ErrorData> {
         use opentelemetry::{global, trace::Tracer};
         let parent = context
             .extensions
@@ -226,7 +227,7 @@ impl ServerHandler for SecondBrainHandler {
             ToolAccess::Allowed => match self.inner.runtime.dispatch(&actor, &name, &args).await {
                 Ok(value) => (Ok(structured_result(&value)), ToolCallResult::Ok),
                 Err(DispatchError::NotImplemented) => (
-                    Ok(CallToolResult::error(vec![Content::text(
+                    Ok(CallToolResult::error(vec![ContentBlock::text(
                         "not_implemented",
                     )])),
                     ToolCallResult::Error,
@@ -286,7 +287,7 @@ impl ServerHandler for SecondBrainHandler {
             result: outcome,
             duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         });
-        result
+        result.map(Into::into)
     }
 }
 
@@ -323,7 +324,7 @@ fn forbidden_scope() -> ErrorData {
 }
 
 fn structured_result(value: &Value) -> CallToolResult {
-    let mut result = CallToolResult::success(vec![Content::text(value.to_string())]);
+    let mut result = CallToolResult::success(vec![ContentBlock::text(value.to_string())]);
     let structured = if value.is_object() {
         value.clone()
     } else {

@@ -97,7 +97,7 @@ pub fn init_otlp(
         .build()?;
     let mut resource = Resource::builder_empty().with_service_name(config.service_name.clone());
     if let Some(environment) = &config.environment {
-        // Maple's env filter also uses the legacy attribute.
+        // Some collectors still filter on the legacy environment attribute.
         resource = resource.with_attributes([
             opentelemetry::KeyValue::new("deployment.environment.name", environment.clone()),
             opentelemetry::KeyValue::new("deployment.environment", environment.clone()),

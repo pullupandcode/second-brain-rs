@@ -41,7 +41,7 @@ impl std::fmt::Debug for AppState {
 pub fn build_router(state: AppState) -> Router {
     let handler = state.handler.clone();
     let mut transport = StreamableHttpServerConfig::default()
-        .with_stateful_mode(false)
+        .with_legacy_session_mode(false)
         .with_json_response(true);
     let public = &state.config.public_base_url;
     if let Some(port) = public.port_or_known_default() {

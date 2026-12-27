@@ -547,8 +547,11 @@ mod tests {
             hits.iter().map(|h| h.path.clone()).collect::<Vec<_>>(),
             vec!["Public/open.md"]
         );
-        assert!(idx.backlinks("X").unwrap().is_empty());
-        assert!(idx.outgoing_links("Private/secret.md").unwrap().is_empty());
+        assert_eq!(idx.backlinks("X").unwrap(), Vec::<String>::new());
+        assert_eq!(
+            idx.outgoing_links("Private/secret.md").unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test]

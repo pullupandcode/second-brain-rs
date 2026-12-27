@@ -288,7 +288,10 @@ async fn audit_lifecycle_provenance_and_append_only_guards() {
     );
     assert!(!serde_json::to_string(&rows).unwrap().contains("SECRET"));
     assert_eq!(audit.list_recent_writes(Some(-1)).unwrap().len(), 1);
-    assert!(audit.list_incomplete_writes(None).unwrap().is_empty());
+    assert_eq!(
+        audit.list_incomplete_writes(None).unwrap(),
+        Vec::<serde_json::Value>::new()
+    );
     let input = AuditInput {
         operation: "replace_note".into(),
         path: "crashed.md".into(),
@@ -326,7 +329,10 @@ async fn audit_lifecycle_provenance_and_append_only_guards() {
     let reopened = VaultWriteAuditStore::open(&db_path).unwrap();
     assert_eq!(reopened.list_incomplete_writes(None).unwrap().len(), 1);
     reopened.record_write_failed(&id, "recovered").unwrap();
-    assert!(reopened.list_incomplete_writes(None).unwrap().is_empty());
+    assert_eq!(
+        reopened.list_incomplete_writes(None).unwrap(),
+        Vec::<serde_json::Value>::new()
+    );
 }
 
 #[tokio::test]
@@ -387,12 +393,12 @@ async fn audit_rotation_threshold_archive_name_and_new_store() {
             .len(),
         2
     );
-    assert!(
+    assert_eq!(
         VaultWriteAuditStore::open(&path)
             .unwrap()
             .list_recent_writes(None)
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        Vec::<serde_json::Value>::new()
     );
 }
 
