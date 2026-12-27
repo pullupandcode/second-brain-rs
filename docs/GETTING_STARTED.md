@@ -4,11 +4,11 @@
 
 ## 1. Choose a build
 
-The [v0.5.2 release](https://github.com/pullupandcode/second-brain-rs/releases/tag/v0.5.2)
+The [v0.6.0 release](https://github.com/pullupandcode/second-brain-rs/releases/tag/v0.6.0)
 contains the following native archives and `SHA256SUMS`. New versions use the same
 naming pattern. You do not need Rust to use an executable archive.
 
-| Computer | Asset suffix after `second-brain-rs-v0.5.2-` | Tested build platform |
+| Computer | Asset suffix after `second-brain-rs-v0.6.0-` | Tested build platform |
 |---|---|---|
 | Linux x86-64 | `x86_64-unknown-linux-gnu.tar.gz` | Ubuntu 24.04; GNU/glibc runtime |
 | Mac with Apple Silicon | `aarch64-apple-darwin.tar.gz` | macOS 15 |
@@ -28,7 +28,7 @@ SHA-256 with its named entry before extracting. These are checksums of the
 Linux example (Bash):
 
 ```bash
-SB_VERSION=0.5.2
+SB_VERSION=0.6.0
 SB_TARGET=x86_64-unknown-linux-gnu
 SB_ARCHIVE="second-brain-rs-v${SB_VERSION}-${SB_TARGET}.tar.gz"
 SB_RELEASE="https://github.com/pullupandcode/second-brain-rs/releases/download/v${SB_VERSION}"
@@ -48,7 +48,7 @@ Stop if the checksum does not match; do not extract and run a mismatched file.
 Windows example (PowerShell, in a new download directory):
 
 ```powershell
-$SbVersion = '0.5.2'
+$SbVersion = '0.6.0'
 $SbName = "second-brain-rs-v$SbVersion-x86_64-pc-windows-msvc"
 $SbRelease = "https://github.com/pullupandcode/second-brain-rs/releases/download/v$SbVersion"
 Invoke-WebRequest "$SbRelease/$SbName.zip" -OutFile "$SbName.zip"
@@ -76,7 +76,7 @@ install Xcode Command Line Tools. A packaged binary avoids these build prerequis
 ```bash
 git clone https://github.com/pullupandcode/second-brain-rs.git
 cd second-brain-rs
-git checkout v0.5.2
+git checkout v0.6.0
 cargo +stable build --release --locked
 ```
 

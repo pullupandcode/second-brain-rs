@@ -1,6 +1,6 @@
 # Keycloak
 
-Use this guide with second-brain-rs **v0.5.2** and a Keycloak installation matching
+Use this guide with second-brain-rs **v0.6.0** and a Keycloak installation matching
 the current administration/protocol-mapper documentation checked on
 **2026-09-21**. It assumes a functioning HTTPS realm at
 `https://sso.example.com/realms/brain`. These instructions have been checked
@@ -78,7 +78,7 @@ Keycloak publishes realm keys at
 `/realms/brain/.well-known/openid-configuration`. Its issuer normally has **no
 trailing slash**. See [OIDC endpoints](https://www.keycloak.org/securing-apps/oidc-layers).
 
-v0.5.2 instead joins `.well-known/jwks.json` to the configured issuer. The result
+v0.6.0 instead joins `.well-known/jwks.json` to the configured issuer. The result
 is **`/realms/.well-known/jwks.json`**, because `brain` is the final path segment,
 not a slash-terminated directory. Appending a slash to the configured issuer
 would break exact JWT issuer matching.

@@ -1,6 +1,6 @@
 # Authelia
 
-This guide targets second-brain-rs **v0.5.2** and the current Authelia configuration
+This guide targets second-brain-rs **v0.6.0** and the current Authelia configuration
 schema documented on **2026-09-21**, including signed access tokens, custom scopes,
 and `requested_audience_mode`. It assumes an existing, functioning Authelia
 installation with users, MFA, storage, sessions, and HTTPS. These are configuration
@@ -10,7 +10,7 @@ An older Authelia release may lack these options; check its matching docs.
 ## Compatibility: a root-hosted issuer does not work directly
 
 Authelia commonly signs `iss = "https://auth.example.com"` without a trailing
-slash. second-brain-rs v0.5.2 stores configured issuers as normalized Rust URLs,
+slash. second-brain-rs v0.6.0 stores configured issuers as normalized Rust URLs,
 turning this into `https://auth.example.com/`, then requires an exact string
 match. **The two values do not match**, even if you omit the slash in TOML.
 Authelia constructs its issuer from the forwarded scheme, host, and routing

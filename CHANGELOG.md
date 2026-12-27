@@ -2,20 +2,33 @@
 
 ## [Unreleased]
 
-- Refuse `update_frontmatter` on notes whose frontmatter uses YAML outside the supported subset (`unsupported_frontmatter`) instead of silently rewriting it.
-- Retry search queries that FTS5 rejects (for example `hello-world` or `c++`) as literal terms, and report a still-invalid query as `invalid_query` instead of an internal error.
-- Record the authenticated actor (subject, issuer, client id, token id) in durable write audit rows; existing audit databases gain the columns in place.
-- Refuse note mutations when the audit start record cannot be persisted (`audit_unavailable`) unless `[audit].best_effort = true`; fail startup when the audit database is read-only.
-- Record framework metadata publications (`framework_init`, `framework_register`, `framework_unregister`) with actor identity in a durable `metadata_audit` table.
-- Abort startup when the JWT verification client cannot be built; reject `http://` issuers in JWT mode unless `auth.allow_insecure_issuers = true`; log startup warnings for the development-auth override, insecure issuers, issuers without a trailing slash, HTTP `public_base_url` in JWT mode and a zero JWKS cache TTL.
-- Select the trusted issuer from the token's `iss` claim before fetching keys, so tokens for other issuers never trigger a JWKS fetch.
-- Create the state directory as `0700` and the index, audit and archive SQLite files as `0600` on Unix.
-- Merge record template frontmatter into the generated block instead of emitting two frontmatter blocks; reject templates whose frontmatter cannot be merged (`unsupported_frontmatter`).
-- Refresh the index when a periodic scan (`index.refresh_interval_seconds`, default 30) detects notes changed outside the server.
+## [0.6.0] - 2026-12-27
 
-- Add `config` generation with `--default`, `--lyt`, `--para`, and `--interactive`/`-i`, validated field prompts and overwrite protection.
+### Before you upgrade
 
-- Add complete end-user installation, configuration, development, workflow, tool, deployment and troubleshooting guides, with dedicated Authentik, Authelia and Keycloak setup pages.
+- Back up the state directory. Startup adds actor columns to existing audit databases and checks that the audit store is writable. By default, a failed audit start record blocks the mutation with `audit_unavailable`. Set `audit.best_effort = true` only if you accept writes without a durable start record.
+- Use HTTPS for trusted JWT issuers. Plain HTTP now requires `auth.allow_insecure_issuers = true`. The server stops at startup if it cannot build the verification client.
+- **Breaking Rust API changes** require a minor version bump before 1.0. Handle the `Result` from `build_authenticator` and pass a `&WriteActor` to `Runtime::dispatch` and `VaultWriter` mutations. Update struct literals for `AuditInput.actor`, `VaultWriterOptions.audit_best_effort` and `ParsedMarkdown.unsupported_frontmatter`. Integrations using the MCP SDK must account for the move to rmcp 3.
+
+### Configuration and observability
+
+- Generate validated TOML with `second-brain-rs config`. Choose `--default`, `--lyt` or `--para`, or use `--interactive` to customize settings without overwriting an existing file.
+- Export HTTP and MCP tool spans to an OTLP/HTTP collector of your choice. Configure the endpoint, service name, optional deployment environment and authentication header under `[otlp]`. Supply credentials through an environment variable. Export is off by default.
+- Follow the new installation, deployment and workflow guides, including OIDC setup for Authentik, Authelia and Keycloak.
+
+### Vault and search
+
+- Scan for external edits every 30 seconds by default and refresh the index when notes change. Set `index.refresh_interval_seconds = 0` to disable scanning.
+- Retry rejected FTS5 queries such as `hello-world` as literal terms. Return `invalid_query` if both attempts fail.
+- Merge record template frontmatter into one block. Refuse unsafe updates or template merges with `unsupported_frontmatter` to preserve unsupported YAML.
+
+### Security and audit
+
+- Record the authenticated actor in write audit rows and audit framework metadata changes. Create private state directories and SQLite files on Unix with modes `0700` and `0600`, respectively.
+- Check the token issuer before fetching verification keys and warn about risky authentication settings at startup.
+- Update JSON parsing, TLS verification, trust roots, URL handling, Tokio, bundled SQLite, MCP and QUIC dependencies to address security advisories.
+
+Included changes from #54, #57, #55 and #56.
 
 ## [0.5.2] - 2026-09-18
 

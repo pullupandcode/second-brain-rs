@@ -68,7 +68,7 @@ inspection; decoding is diagnostic only and does not verify a signature.
 | `path_exists` on create | Creation does not overwrite an existing note. Read it and intentionally replace with its current hash, or choose another path. |
 | `path_missing` | Use a vault-relative path, correct case and existing file. Tool paths are not operating-system absolute paths. |
 | `retryable_conflict` on replacement | Reread the note and compare changes before retrying with the new `currentSha256`; also wait for the configured write cooldown. Do not retry blindly over another editor's work. |
-| Search/backlinks miss an external edit | Direct reads are fresh; the index has no background watcher. Restart to rebuild it. Backlink matching uses the stored link target, which can differ from a full note path. |
+| Search/backlinks miss an external edit | Check `index.refresh_interval_seconds`. Allow one scan interval (30 seconds by default) and time for the rebuild. Restart to force a refresh. Backlink matching uses the stored link target, which can differ from a full note path. |
 | Files hidden from reads can still be written | `index.ignored_globs`/`index.blocked_paths` are not write prohibitions. Use `security.blocked_paths` for ordinary read/write denial. |
 | Delete succeeded but file appears in trash | `delete_note` is soft deletion. `hard_delete_note` is permanent and needs its separate scope and current hash. |
 | Incomplete write diagnostics | Compare the source/trash/target and current hash before a manual retry. Audit starts are best effort, so an empty pending list is not proof that no interrupted filesystem operation occurred. |

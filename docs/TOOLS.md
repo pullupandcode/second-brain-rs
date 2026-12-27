@@ -1,6 +1,6 @@
 # Tool reference
 
-This reference describes v0.5.2: **31 base tools plus 3 optional OCR tools**.
+This reference describes v0.6.0: **31 base tools plus 3 optional OCR tools**.
 [Use cases](USE_CASES.md) provides runnable workflows. Start with
 [Getting started](GETTING_STARTED.md), configure paths in
 [Configuration](CONFIGURATION.md), and grant scopes using

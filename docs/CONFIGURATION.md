@@ -261,5 +261,6 @@ The `SB_TOKEN` and `SB_MCP_URL` variables used in these guides belong to the
 | TOML auth/listener/policy/scopes/path settings | Restart the server |
 | Skill map/source contents at existing configured paths | `skills_reload` with `admin` |
 | Framework base/overlay file contents | Read on composition; use `framework_compose` to validate the base and overlays, and `framework_reload` for per-overlay parse diagnostics |
-| External notes affecting search, or sync conflicts affecting quarantine | Restart for a complete refresh |
+| External notes affecting search | Wait for the next scan and rebuild, or restart if scans are disabled |
+| Sync conflicts affecting quarantine | Restart after resolving conflicts |
 | Identity-provider public keys | Publish before token rollover; allow cache/refresh behavior described in [authentication](AUTHENTICATION.md) |

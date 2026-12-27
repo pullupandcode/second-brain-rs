@@ -1,6 +1,6 @@
 # Practical use cases
 
-These workflows target v0.5.2. Follow [Getting started](GETTING_STARTED.md), then
+These workflows target v0.6.0. Follow [Getting started](GETTING_STARTED.md), then
 load the `sb_call` shell helper from [Development](DEVELOPMENT.md). It accepts a
 tool name and a JSON arguments object and prints the raw JSON-RPC response.
 Examples use `jq` to construct JSON safely and extract returned hashes.
@@ -55,8 +55,8 @@ Links do not guarantee that target files exist, and there is no automatic alias
 or extension resolution in the backlink query.
 
 The server rebuilds its index at startup and after successful server mutations.
-External editor/sync changes have no background watcher; restart to guarantee
-fresh search and links. A refresh failure is logged without undoing an already
+The server checks for external edits every 30 seconds by default. Set
+`index.refresh_interval_seconds = 0` to disable periodic scans. A refresh failure is logged without undoing an already
 successful write. Rebuilding after every write also means large vaults incur more
 write latency.
 
