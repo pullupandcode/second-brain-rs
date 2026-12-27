@@ -27,7 +27,7 @@ fn generates_valid_presets_without_starting_server() {
         let text = String::from_utf8(output.stdout).unwrap();
         let config = parse_config(&text).unwrap();
         assert_eq!(config.framework.schema_path, schema);
-        assert!(output.stderr.is_empty());
+        assert_eq!(output.stderr, Vec::<u8>::new());
         assert!(!dir.path().join("config.toml").exists());
     }
 }
@@ -44,7 +44,7 @@ fn rejects_conflicting_or_unknown_options() {
     ] {
         let output = binary().args(args).output().unwrap();
         assert!(!output.status.success());
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout, Vec::<u8>::new());
     }
 }
 
@@ -68,7 +68,7 @@ fn interactive_accepts_defaults_and_preserves_existing_file() {
             .unwrap();
         let output = child.wait_with_output().unwrap();
         assert!(output.status.success(), "{output:?}");
-        assert!(output.stdout.is_empty());
+        assert_eq!(output.stdout, Vec::<u8>::new());
         let path = dir.path().join("config.toml");
         let source = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
@@ -173,5 +173,5 @@ fn interactive_edits_arrays_optional_paths_and_typed_fields() {
     assert_eq!(config.index.sqlite_path, "/tmp/custom.sqlite");
     assert!(config.index.watcher_polling);
     assert_eq!(config.index.ignored_globs, vec!["**/*.tmp"]);
-    assert!(config.index.blocked_paths.is_empty());
+    assert_eq!(config.index.blocked_paths, Vec::<String>::new());
 }

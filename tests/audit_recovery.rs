@@ -69,7 +69,7 @@ async fn durable_audit_records_each_actor() {
     assert_eq!(rows[1]["clientId"], "cli");
     assert!(rows[0].get("clientId").is_none());
     let pending = audit.list_incomplete_writes(None).unwrap();
-    assert!(pending.is_empty());
+    assert_eq!(pending, Vec::<serde_json::Value>::new());
 }
 #[tokio::test]
 async fn retention_defers_while_pending_attempts_need_recovery() {
