@@ -55,6 +55,63 @@ pub fn init_tracing() {
         .try_init();
 }
 
+/// Start batched trace export outside the Tokio runtime.
+///
+/// # Errors
+/// Returns an error for invalid header values or exporter initialization failures.
+pub fn init_otlp(
+    config: &crate::config::OtlpConfig,
+) -> anyhow::Result<Option<opentelemetry_sdk::trace::SdkTracerProvider>> {
+    use opentelemetry_otlp::{SpanExporter, WithExportConfig, WithHttpConfig};
+    use opentelemetry_sdk::{Resource, trace::SdkTracerProvider};
+    use reqwest::header::{HeaderMap, HeaderValue};
+
+    let mut headers = HeaderMap::new();
+    if let Some((header, variable)) = &config.authentication {
+        let key = match std::env::var(variable) {
+            Ok(key) if !key.trim().is_empty() => key,
+            result => {
+                let reason = match result {
+                    Err(std::env::VarError::NotPresent) => "not exported to server process",
+                    Err(std::env::VarError::NotUnicode(_)) => "not valid Unicode",
+                    Ok(_) => "empty or whitespace only",
+                };
+                tracing::warn!(%variable, reason, "OTLP trace export disabled");
+                return Ok(None);
+            }
+        };
+        let mut value = HeaderValue::from_str(&key)
+            .map_err(|_| anyhow::anyhow!("{variable} is not a valid OTLP header value"))?;
+        value.set_sensitive(true);
+        headers.insert(header, value);
+    }
+    let client = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .default_headers(headers)
+        .timeout(std::time::Duration::from_secs(5))
+        .build()?;
+    let exporter = SpanExporter::builder()
+        .with_http()
+        .with_http_client(client)
+        .with_endpoint(config.endpoint.as_str())
+        .build()?;
+    let mut resource = Resource::builder_empty().with_service_name(config.service_name.clone());
+    if let Some(environment) = &config.environment {
+        // Some collectors still filter on the legacy environment attribute.
+        resource = resource.with_attributes([
+            opentelemetry::KeyValue::new("deployment.environment.name", environment.clone()),
+            opentelemetry::KeyValue::new("deployment.environment", environment.clone()),
+        ]);
+    }
+    let provider = SdkTracerProvider::builder()
+        .with_resource(resource.build())
+        .with_batch_exporter(exporter)
+        .build();
+    opentelemetry::global::set_tracer_provider(provider.clone());
+    tracing::info!(service_name = %config.service_name, "OTLP trace exporter initialized");
+    Ok(Some(provider))
+}
+
 /// Emit one operational-log entry as a structured tracing event.
 pub fn log_operational(entry: &OperationalLogEntry) {
     match serde_json::to_string(entry) {

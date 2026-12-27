@@ -12,13 +12,28 @@ use second_brain_rs::{
     runtime::Runtime,
 };
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     init_tracing();
     let config_path =
         parse_config_arg().context("usage: second-brain-rs --config <config.toml>")?;
     let config = load_config(&config_path).context("failed to load config")?;
-    serve(config).await
+    // Build and shut down the blocking exporter outside Tokio.
+    let provider = config
+        .otlp
+        .as_ref()
+        .map(second_brain_rs::observability::init_otlp)
+        .transpose()?
+        .flatten();
+    let result = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?
+        .block_on(serve(config));
+    if let Some(provider) = provider
+        && provider.shutdown().is_err()
+    {
+        tracing::warn!("OTLP shutdown failed");
+    }
+    result
 }
 
 fn parse_config_arg() -> Option<String> {
@@ -60,8 +75,22 @@ async fn serve(config: ServerConfig) -> anyhow::Result<()> {
     Ok(())
 }
 
-// cancel-safe: only awaits ctrl_c; no partial state to corrupt on cancellation.
+// Cancel-safe: signal listeners hold no partially updated application state.
 async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
+    #[cfg(unix)]
+    let terminate = async {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut listener) = signal(SignalKind::terminate()) {
+            listener.recv().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {},
+        () = terminate => {},
+    }
     tracing::info!("shutting down");
 }

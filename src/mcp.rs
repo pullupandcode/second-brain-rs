@@ -194,6 +194,14 @@ impl ServerHandler for SecondBrainHandler {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        use opentelemetry::{global, trace::Tracer};
+        let parent = context
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|parts| parts.extensions.get::<opentelemetry::Context>())
+            .cloned();
+        let mut span = parent
+            .map(|cx| global::tracer("second-brain-rs").start_with_context("mcp.tools.call", &cx));
         let started = Instant::now();
         let name = request.name.to_string();
         let auth = request_auth(&context);
@@ -261,6 +269,9 @@ impl ServerHandler for SecondBrainHandler {
             },
         };
 
+        if let Some(span) = &mut span {
+            record_tool_result(span, &name, access, outcome);
+        }
         log_operational(&OperationalLogEntry {
             ts: now_rfc3339(),
             sub: subject,
@@ -275,6 +286,27 @@ impl ServerHandler for SecondBrainHandler {
             duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         });
         result.map(Into::into)
+    }
+}
+
+fn record_tool_result(
+    span: &mut impl opentelemetry::trace::Span,
+    name: &str,
+    access: ToolAccess,
+    outcome: ToolCallResult,
+) {
+    use opentelemetry::{KeyValue, trace::Status};
+    if !matches!(access, ToolAccess::Unknown) {
+        span.set_attribute(KeyValue::new("mcp.tool.name", name.to_owned()));
+    }
+    let outcome_label = match outcome {
+        ToolCallResult::Ok => "ok",
+        ToolCallResult::Error => "error",
+        ToolCallResult::ForbiddenScope => "forbidden_scope",
+    };
+    span.set_attribute(KeyValue::new("mcp.tool.result", outcome_label));
+    if !matches!(outcome, ToolCallResult::Ok) {
+        span.set_status(Status::error(outcome_label));
     }
 }
 

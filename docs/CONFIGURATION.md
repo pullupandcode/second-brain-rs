@@ -175,6 +175,39 @@ logs are emitted to the process output; your service manager controls collection
 and retention. Authentication logs record outcome/subject/issuer and the directly
 connected peer, not a trusted client IP inferred from forwarding headers.
 
+## Optional OTLP tracing
+
+Trace export defaults to off. To enable it, add this section and supply the
+authorization header through the server process environment before startup.
+
+```toml
+[otlp]
+enabled = true
+endpoint = "https://collector.example.com/v1/traces"
+service_name = "second-brain-rs"
+environment = "staging"
+api_key_header = "Authorization"
+api_key_env = "OTLP_AUTHORIZATION"
+```
+
+Use the full OTLP/HTTP protobuf traces URL for your collector and choose a
+service name for each deployment. The optional `environment` setting labels traces
+with `deployment.environment.name` and its legacy alias `deployment.environment`
+for compatibility with older collectors. Omit it to leave traces untagged.
+The environment variable holds
+the complete header value, including any required prefix such as `Bearer `
+for an `Authorization` header. Omit both key settings for an unauthenticated
+collector. Authenticated export requires HTTPS except on loopback. A missing
+or blank configured key logs a warning and disables export until restart.
+
+Restart the server after changing the settings or key. The startup message
+`OTLP trace exporter initialized` confirms configuration. Check your collector
+for a new trace after requesting `/healthz` to verify delivery.
+
+HTTP spans include the route and response status. MCP tool spans include the
+known tool name and outcome. Trace export excludes arguments, note contents,
+identities and request headers. JSON logging remains independent of tracing.
+
 ## Environment and restart reference
 
 | Variable | Effect |

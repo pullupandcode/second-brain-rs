@@ -73,3 +73,13 @@ enabled = false
 # False logs argument hashes. True also logs arguments after credential redaction;
 # note text and arbitrary fields may still contain private data.
 log_args = false
+
+# Optional OTLP/HTTP protobuf traces. Uncomment the section to configure.
+# [otlp]
+# enabled = true
+# endpoint = "https://collector.example.com/v1/traces"
+# service_name = "second-brain-rs"
+# environment = "staging"
+# Set the variable to the full header value, including any Bearer prefix.
+# api_key_env = "OTLP_AUTHORIZATION"
+# api_key_header = "Authorization"

@@ -61,13 +61,19 @@ pub fn build_router(state: AppState) -> Router {
                 state.clone(),
                 authenticate_mcp,
             ));
-    Router::new()
+    let trace_enabled = state.config.otlp.is_some();
+    let router = Router::new()
         .route("/healthz", get(healthz))
         .route("/.well-known/oauth-protected-resource", get(discovery))
         .route("/tools", get(list_tools))
         .merge(protected)
         .layer(axum::middleware::from_fn(security_headers))
-        .with_state(state)
+        .with_state(state);
+    if trace_enabled {
+        router.layer(axum::middleware::from_fn(trace_request))
+    } else {
+        router
+    }
 }
 
 // cancel-safe: authentication and extension insertion have no external mutations.
@@ -428,6 +434,39 @@ fn auth_error_response(error: &AuthError) -> Response {
             .headers_mut()
             .insert(header::WWW_AUTHENTICATE, value);
     }
+    response
+}
+
+// Cancel-safe: dropping the request context ends its span.
+async fn trace_request(mut request: axum::extract::Request, next: Next) -> Response {
+    use opentelemetry::{
+        Context, KeyValue, global,
+        trace::{SpanKind, Status, TraceContextExt, Tracer},
+    };
+    let route = match request.uri().path() {
+        "/mcp" | "/mcp/" => "/mcp",
+        "/tools" => "/tools",
+        "/healthz" => "/healthz",
+        "/.well-known/oauth-protected-resource" => "/.well-known/oauth-protected-resource",
+        _ => "other",
+    };
+    let tracer = global::tracer("second-brain-rs");
+    let span = tracer
+        .span_builder(route)
+        .with_kind(SpanKind::Server)
+        .start(&tracer);
+    let cx = Context::new().with_span(span);
+    cx.span().set_attribute(KeyValue::new("http.route", route));
+    request.extensions_mut().insert(cx.clone());
+    let response = next.run(request).await;
+    cx.span().set_attribute(KeyValue::new(
+        "http.response.status_code",
+        i64::from(response.status().as_u16()),
+    ));
+    if response.status().is_server_error() {
+        cx.span().set_status(Status::error("server error"));
+    }
+    cx.span().end();
     response
 }
 
