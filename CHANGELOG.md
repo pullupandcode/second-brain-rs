@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+- Refuse `update_frontmatter` on notes whose frontmatter uses YAML outside the supported subset (`unsupported_frontmatter`) instead of silently rewriting it.
+- Retry search queries that FTS5 rejects (for example `hello-world` or `c++`) as literal terms, and report a still-invalid query as `invalid_query` instead of an internal error.
+- Record the authenticated actor (subject, issuer, client id, token id) in durable write audit rows; existing audit databases gain the columns in place.
+- Refuse note mutations when the audit start record cannot be persisted (`audit_unavailable`) unless `[audit].best_effort = true`; fail startup when the audit database is read-only.
+- Record framework metadata publications (`framework_init`, `framework_register`, `framework_unregister`) with actor identity in a durable `metadata_audit` table.
+- Abort startup when the JWT verification client cannot be built; reject `http://` issuers in JWT mode unless `auth.allow_insecure_issuers = true`; log startup warnings for the development-auth override, insecure issuers, issuers without a trailing slash, HTTP `public_base_url` in JWT mode and a zero JWKS cache TTL.
+- Select the trusted issuer from the token's `iss` claim before fetching keys, so tokens for other issuers never trigger a JWKS fetch.
+- Create the state directory as `0700` and the index, audit and archive SQLite files as `0600` on Unix.
+- Merge record template frontmatter into the generated block instead of emitting two frontmatter blocks; reject templates whose frontmatter cannot be merged (`unsupported_frontmatter`).
+- Refresh the index when a periodic scan (`index.refresh_interval_seconds`, default 30) detects notes changed outside the server.
+
+- Add `config` generation with `--default`, `--lyt`, `--para`, and `--interactive`/`-i`, validated field prompts and overwrite protection.
+
 - Add complete end-user installation, configuration, development, workflow, tool, deployment and troubleshooting guides, with dedicated Authentik, Authelia and Keycloak setup pages.
 
 ## [0.5.2] - 2026-09-18

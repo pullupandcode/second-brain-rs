@@ -99,13 +99,33 @@ and a separately configured subpath deployment.
 
 JWKS retrieval verifies TLS certificates, requires TLS 1.2 or newer for HTTPS,
 rejects redirects, times out after five seconds, and caps the response at 1 MiB.
-HTTP issuers exist for local tests; deploy with HTTPS. Keys are held in memory
+HTTP issuers are rejected in JWT mode unless `auth.allow_insecure_issuers = true`,
+which exists for local tests only; deploy with HTTPS. Keys are held in memory
 per issuer for `jwks_cache_ttl_seconds`. An unknown key can trigger refresh, with
 a 30-second guard against repeated misses/failures. Expired cached keys fail
 closed when refreshing fails; a still-fresh known key remains usable after an
 unknown-key refresh failure. Publish replacement keys before using them and
 retain old keys until their issued tokens expire. A restart empties the cache.
 Tokens are limited to 16 KiB. Token-supplied key URLs are ignored.
+
+## Startup checks and warnings
+
+Startup aborts when the JWT verification client cannot be built, instead of
+serving a verifier that rejects every request. Valid but risky settings are
+logged at `warn` level before the listener binds:
+
+- `SECOND_BRAIN_ALLOW_DEV_AUTH=1` permitting development auth on a non-loopback
+  listener.
+- `auth.allow_insecure_issuers = true`.
+- A `trusted_issuers` entry whose path has no trailing slash (its JWKS URL drops
+  the last path segment; see above).
+- `public_base_url` using plain HTTP while `auth.mode = "jwt"`.
+- `auth.jwks_cache_ttl_seconds = 0`.
+
+Token verification reads the unverified `iss` claim only to select which
+configured issuer's key set to verify against; a token whose `iss` matches no
+configured issuer is rejected without any key fetch, and `iss` is re-checked
+after signature verification.
 
 ## Grant permissions explicitly
 

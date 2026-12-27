@@ -4,6 +4,7 @@ pub mod index;
 pub mod markdown;
 pub mod path;
 pub mod policy;
+pub(crate) mod private;
 pub mod reader;
 
 pub mod audit;

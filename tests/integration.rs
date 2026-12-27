@@ -96,6 +96,10 @@ async fn runtime() -> (tempfile::TempDir, Arc<Runtime>) {
     (dir, runtime)
 }
 
+fn actor() -> second_brain_rs::vault::audit::WriteActor {
+    second_brain_rs::vault::audit::WriteActor::new("test")
+}
+
 fn args(value: Value) -> Map<String, Value> {
     if let Value::Object(map) = value {
         map
@@ -179,7 +183,11 @@ async fn security_headers_present() {
 async fn read_note_returns_content_hash_and_parse() {
     let (_dir, runtime) = runtime().await;
     let value = runtime
-        .dispatch("read_note", &args(json!({ "path": "Notes/apple.md" })))
+        .dispatch(
+            &actor(),
+            "read_note",
+            &args(json!({ "path": "Notes/apple.md" })),
+        )
         .await
         .unwrap();
     assert_eq!(value["currentSha256"].as_str().unwrap().len(), 64);
@@ -191,7 +199,7 @@ async fn read_note_returns_content_hash_and_parse() {
 async fn search_matches_content_and_respects_folder_filter() {
     let (_dir, runtime) = runtime().await;
     let hits = runtime
-        .dispatch("search", &args(json!({ "query": "apple" })))
+        .dispatch(&actor(), "search", &args(json!({ "query": "apple" })))
         .await
         .unwrap();
     let paths: Vec<&str> = hits
@@ -204,6 +212,7 @@ async fn search_matches_content_and_respects_folder_filter() {
 
     let filtered = runtime
         .dispatch(
+            &actor(),
             "search",
             &args(json!({ "query": "", "filters": { "folder": "Notes" } })),
         )
@@ -222,7 +231,11 @@ async fn search_matches_content_and_respects_folder_filter() {
 async fn backlinks_follow_wikilinks() {
     let (_dir, runtime) = runtime().await;
     let value = runtime
-        .dispatch("get_backlinks", &args(json!({ "path": "Notes/banana" })))
+        .dispatch(
+            &actor(),
+            "get_backlinks",
+            &args(json!({ "path": "Notes/banana" })),
+        )
         .await
         .unwrap();
     assert_eq!(value["backlinks"][0], "Notes/apple.md");
@@ -232,7 +245,7 @@ async fn backlinks_follow_wikilinks() {
 async fn blocked_paths_are_invisible_and_unreadable() {
     let (_dir, runtime) = runtime().await;
     let hits = runtime
-        .dispatch("search", &args(json!({ "query": "fruit" })))
+        .dispatch(&actor(), "search", &args(json!({ "query": "fruit" })))
         .await
         .unwrap();
     assert!(
@@ -243,7 +256,11 @@ async fn blocked_paths_are_invisible_and_unreadable() {
     );
 
     let error = runtime
-        .dispatch("read_note", &args(json!({ "path": "Private/secret.md" })))
+        .dispatch(
+            &actor(),
+            "read_note",
+            &args(json!({ "path": "Private/secret.md" })),
+        )
         .await
         .unwrap_err();
     assert!(matches!(error, DispatchError::Invalid(message) if message.contains("blocked")));
@@ -253,7 +270,7 @@ async fn blocked_paths_are_invisible_and_unreadable() {
 async fn conflicts_are_reported_and_excluded_from_search() {
     let (_dir, runtime) = runtime().await;
     let value = runtime
-        .dispatch("list_vault_conflicts", &Map::new())
+        .dispatch(&actor(), "list_vault_conflicts", &Map::new())
         .await
         .unwrap();
     let conflicts = value["conflicts"].as_array().unwrap();
@@ -262,7 +279,7 @@ async fn conflicts_are_reported_and_excluded_from_search() {
     assert_eq!(conflicts[0]["conflicts"][0], "Notes/n.sync-conflict-7.md");
 
     let hits = runtime
-        .dispatch("search", &args(json!({ "query": "conflicted" })))
+        .dispatch(&actor(), "search", &args(json!({ "query": "conflicted" })))
         .await
         .unwrap();
     assert_eq!(hits, json!([]));
@@ -273,11 +290,15 @@ async fn list_folder_and_vault_structure_skip_blocked() {
     let (_dir, runtime) = runtime().await;
     // The reference structure tool composes the schema as well as listing folders.
     runtime
-        .dispatch("framework_init", &args(json!({"framework":"lyt"})))
+        .dispatch(
+            &actor(),
+            "framework_init",
+            &args(json!({"framework":"lyt"})),
+        )
         .await
         .unwrap();
     let value = runtime
-        .dispatch("get_vault_structure", &Map::new())
+        .dispatch(&actor(), "get_vault_structure", &Map::new())
         .await
         .unwrap();
     assert_eq!(value["recordTypes"].as_array().unwrap().len(), 5);
@@ -292,6 +313,7 @@ async fn list_folder_and_vault_structure_skip_blocked() {
 
     let listed = runtime
         .dispatch(
+            &actor(),
             "list_folder",
             &args(json!({ "path": "Notes", "recursive": true })),
         )
@@ -311,7 +333,7 @@ async fn list_folder_and_vault_structure_skip_blocked() {
 async fn invalid_arguments_are_rejected() {
     let (_dir, runtime) = runtime().await;
     let error = runtime
-        .dispatch("read_note", &Map::new())
+        .dispatch(&actor(), "read_note", &Map::new())
         .await
         .unwrap_err();
     assert!(
@@ -506,7 +528,7 @@ async fn skill_reload_and_ocr_contract() {
     for path in ["Map.md", "Coach.md", "Broken.md"] {
         assert!(
             runtime
-                .dispatch("read_note", &args(json!({"path":path})))
+                .dispatch(&actor(), "read_note", &args(json!({"path":path})))
                 .await
                 .is_err()
         );
@@ -531,13 +553,13 @@ async fn skill_reload_and_ocr_contract() {
     assert_eq!(prompts["result"]["prompts"][0]["name"], "new");
     assert!(
         runtime
-            .dispatch("read_note", &args(json!({"path":"New.md"})))
+            .dispatch(&actor(), "read_note", &args(json!({"path":"New.md"})))
             .await
             .is_err()
     );
     assert!(
         runtime
-            .dispatch("read_note", &args(json!({"path":"Coach.md"})))
+            .dispatch(&actor(), "read_note", &args(json!({"path":"Coach.md"})))
             .await
             .is_ok()
     );
@@ -613,7 +635,7 @@ async fn skill_and_map_aliases_protect_canonical_targets() {
     ] {
         assert!(
             runtime
-                .dispatch("read_note", &args(json!({"path":path})))
+                .dispatch(&actor(), "read_note", &args(json!({"path":path})))
                 .await
                 .is_err(),
             "{path}"
@@ -624,7 +646,7 @@ async fn skill_and_map_aliases_protect_canonical_targets() {
         );
     }
     let hits = runtime
-        .dispatch("search", &args(json!({"query":"Secret"})))
+        .dispatch(&actor(), "search", &args(json!({"query":"Secret"})))
         .await
         .unwrap();
     assert_eq!(hits, json!([]));
@@ -682,7 +704,11 @@ async fn listing_a_file_is_an_error() {
     let (_dir, runtime) = runtime().await;
     assert!(
         runtime
-            .dispatch("list_folder", &args(json!({"path":"Notes/apple.md"})))
+            .dispatch(
+                &actor(),
+                "list_folder",
+                &args(json!({"path":"Notes/apple.md"}))
+            )
             .await
             .is_err()
     );
@@ -718,7 +744,11 @@ async fn malformed_search_filters_never_broaden_results() {
     ] {
         assert!(
             runtime
-                .dispatch("search", &args(json!({"query":"", "filters":filters})))
+                .dispatch(
+                    &actor(),
+                    "search",
+                    &args(json!({"query":"", "filters":filters}))
+                )
                 .await
                 .is_err()
         );
@@ -753,7 +783,7 @@ async fn hard_denies_cover_configured_case_aliases_and_skill_reload() {
     let runtime = Runtime::create(Arc::new(config)).await.unwrap();
     let policy = runtime.path_policy();
     let before = runtime
-        .dispatch("search", &args(json!({"query":"skillcanary"})))
+        .dispatch(&actor(), "search", &args(json!({"query":"skillcanary"})))
         .await
         .unwrap();
     assert_eq!(before.as_array().unwrap().len(), 1);
@@ -763,20 +793,20 @@ async fn hard_denies_cover_configured_case_aliases_and_skill_reload() {
                 .await
                 .unwrap();
             runtime
-                .dispatch("skills_reload", &Map::new())
+                .dispatch(&actor(), "skills_reload", &Map::new())
                 .await
                 .unwrap();
             assert_eq!(runtime.loaded_skills().await.len(), 1);
             assert!(policy.is_blocked("caseskill.MD"));
             assert!(
                 runtime
-                    .dispatch("read_note", &args(json!({"path":"CaseSkill.md"})))
+                    .dispatch(&actor(), "read_note", &args(json!({"path":"CaseSkill.md"})))
                     .await
                     .is_err()
             );
             assert_eq!(
                 runtime
-                    .dispatch("search", &args(json!({"query":"skillcanary"})))
+                    .dispatch(&actor(), "search", &args(json!({"query":"skillcanary"})))
                     .await
                     .unwrap(),
                 json!([])
@@ -788,18 +818,26 @@ async fn hard_denies_cover_configured_case_aliases_and_skill_reload() {
         );
         assert!(
             runtime
-                .dispatch("read_note", &args(json!({"path":"restricted/secret.md"})))
+                .dispatch(
+                    &actor(),
+                    "read_note",
+                    &args(json!({"path":"restricted/secret.md"}))
+                )
                 .await
                 .is_err()
         );
         assert!(
             runtime
-                .dispatch("list_folder", &args(json!({"path":"restricted"})))
+                .dispatch(&actor(), "list_folder", &args(json!({"path":"restricted"})))
                 .await
                 .is_err()
         );
         let listing = runtime
-            .dispatch("list_folder", &args(json!({"path":"", "recursive":true})))
+            .dispatch(
+                &actor(),
+                "list_folder",
+                &args(json!({"path":"", "recursive":true})),
+            )
             .await
             .unwrap();
         assert!(
@@ -811,14 +849,18 @@ async fn hard_denies_cover_configured_case_aliases_and_skill_reload() {
         );
         assert_eq!(
             runtime
-                .dispatch("search", &args(json!({"query":"casecanary"})))
+                .dispatch(&actor(), "search", &args(json!({"query":"casecanary"})))
                 .await
                 .unwrap(),
             json!([])
         );
         assert!(
             runtime
-                .dispatch("read_note", &args(json!({"path":"Notes/apple.md"})))
+                .dispatch(
+                    &actor(),
+                    "read_note",
+                    &args(json!({"path":"Notes/apple.md"}))
+                )
                 .await
                 .is_ok()
         );
@@ -858,20 +900,28 @@ async fn hard_denies_normalize_unicode_across_reads_and_skill_reload() {
                 .await
                 .unwrap();
             runtime
-                .dispatch("skills_reload", &Map::new())
+                .dispatch(&actor(), "skills_reload", &Map::new())
                 .await
                 .unwrap();
             assert_eq!(runtime.loaded_skills().await.len(), 1);
             assert!(policy.is_blocked("CAFÉ.MD"));
             assert!(
                 runtime
-                    .dispatch("read_note", &args(json!({"path":"Cafe\u{301}.md"})))
+                    .dispatch(
+                        &actor(),
+                        "read_note",
+                        &args(json!({"path":"Cafe\u{301}.md"}))
+                    )
                     .await
                     .is_err()
             );
             assert_eq!(
                 runtime
-                    .dispatch("search", &args(json!({"query":"unicodeskillcanary"})))
+                    .dispatch(
+                        &actor(),
+                        "search",
+                        &args(json!({"query":"unicodeskillcanary"}))
+                    )
                     .await
                     .unwrap(),
                 json!([])
@@ -879,18 +929,22 @@ async fn hard_denies_normalize_unicode_across_reads_and_skill_reload() {
         }
         assert!(
             runtime
-                .dispatch("read_note", &args(json!({"path":private_path})))
+                .dispatch(&actor(), "read_note", &args(json!({"path":private_path})))
                 .await
                 .is_err()
         );
         assert!(
             runtime
-                .dispatch("list_folder", &args(json!({"path":folder})))
+                .dispatch(&actor(), "list_folder", &args(json!({"path":folder})))
                 .await
                 .is_err()
         );
         let listing = runtime
-            .dispatch("list_folder", &args(json!({"path":"", "recursive":true})))
+            .dispatch(
+                &actor(),
+                "list_folder",
+                &args(json!({"path":"", "recursive":true})),
+            )
             .await
             .unwrap();
         assert!(
@@ -902,7 +956,11 @@ async fn hard_denies_normalize_unicode_across_reads_and_skill_reload() {
         );
         assert_eq!(
             runtime
-                .dispatch("search", &args(json!({"query":"normalizationcanary"})))
+                .dispatch(
+                    &actor(),
+                    "search",
+                    &args(json!({"query":"normalizationcanary"}))
+                )
                 .await
                 .unwrap(),
             json!([])
@@ -910,7 +968,11 @@ async fn hard_denies_normalize_unicode_across_reads_and_skill_reload() {
         assert!(policy.is_blocked("Uncre\u{301}ated/missing/new.md"));
         assert!(
             runtime
-                .dispatch("read_note", &args(json!({"path":"Notes/apple.md"})))
+                .dispatch(
+                    &actor(),
+                    "read_note",
+                    &args(json!({"path":"Notes/apple.md"}))
+                )
                 .await
                 .is_ok()
         );
@@ -1279,6 +1341,7 @@ async fn mcp_storage_blocking_and_recovery_diagnostics() {
             path: "crashed.md".into(),
             base_sha256: Some("old".into()),
             metadata: json!({}),
+            actor: second_brain_rs::vault::audit::WriteActor::new("test"),
         })
         .unwrap();
     let recovery = rpc(

@@ -9,12 +9,20 @@ pub(super) use super::dates::parse_date;
 use super::{
     Framework, frontmatter, invalid, is_missing, optional_string, read_error, string, write_error,
 };
-use crate::{runtime::DispatchError, vault::markdown::FrontmatterValue};
+use crate::{
+    runtime::DispatchError,
+    vault::{
+        audit::WriteActor,
+        markdown::{FrontmatterValue, parse_markdown},
+        writer::VaultWriteError,
+    },
+};
 
 impl Framework {
     // NOT cancel-safe: delegates a record creation to the audited writer.
     pub(super) async fn create_record(
         &self,
+        actor: &WriteActor,
         args: &Map<String, Value>,
     ) -> Result<Value, DispatchError> {
         let kind = string(args, "type")?;
@@ -41,19 +49,27 @@ impl Framework {
         );
         let template = if let Some(path) = definition.get("template").and_then(Value::as_str) {
             match self.reader.read_note(path).await {
-                Ok(note) => note.content,
-                Err(e) if is_missing(&e) => String::new(),
+                Ok(note) => parse_markdown(&note.content),
+                Err(e) if is_missing(&e) => parse_markdown(""),
                 Err(e) => return Err(read_error(e)),
             }
         } else {
-            String::new()
+            parse_markdown("")
         };
+        // Template frontmatter is merged beneath the generated metadata rather
+        // than emitted as a second block; unsupported YAML cannot be merged.
+        if template.unsupported_frontmatter {
+            return Err(write_error(VaultWriteError::new(
+                "unsupported_frontmatter",
+                "Record template frontmatter uses YAML this server cannot preserve",
+            )));
+        }
         let content = if body.is_empty() {
-            template
-        } else if template.is_empty() {
+            template.body.clone()
+        } else if template.body.is_empty() {
             body.to_owned()
         } else {
-            format!("{}\n\n{body}", template.trim_end())
+            format!("{}\n\n{body}", template.body.trim_end())
         };
         let mut fields = frontmatter(args.get("fields"))?;
         if !fields.contains_key("scheduled")
@@ -82,7 +98,8 @@ impl Framework {
                 FrontmatterValue::Number(_) | FrontmatterValue::Bool(_) => {}
             }
         }
-        let mut metadata = BTreeMap::from_iter([
+        let mut metadata: BTreeMap<String, FrontmatterValue> = template.frontmatter;
+        metadata.extend([
             ("type".into(), FrontmatterValue::String(kind.into())),
             ("title".into(), FrontmatterValue::String(title.into())),
             ("date".into(), FrontmatterValue::String(date_string(date))),
@@ -90,7 +107,7 @@ impl Framework {
         metadata.extend(fields);
         let result = self
             .writer
-            .create_note(&path, &content, Some(&metadata))
+            .create_note(actor, &path, &content, Some(&metadata))
             .await
             .map_err(write_error)?;
         serde_json::to_value(result).map_err(|e| invalid(e.to_string()))
@@ -99,6 +116,7 @@ impl Framework {
     // NOT cancel-safe: creates/replaces a note through the audited writer.
     pub(super) async fn capture(
         &self,
+        actor: &WriteActor,
         name: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, DispatchError> {
@@ -146,7 +164,13 @@ impl Framework {
                 let metadata = frontmatter(Some(&Value::Object(fields)))?;
                 let result = self
                     .writer
-                    .replace_note(&path, content, &current.current_sha256, Some(&metadata))
+                    .replace_note(
+                        actor,
+                        &path,
+                        content,
+                        &current.current_sha256,
+                        Some(&metadata),
+                    )
                     .await
                     .map_err(write_error)?;
                 return serde_json::to_value(result).map_err(|e| invalid(e.to_string()));
@@ -159,6 +183,7 @@ impl Framework {
         }
         let input = json!({"type":"capture","title":title.unwrap_or("Capture"),"body":content,"date":iso_string(date),"fields":fields});
         self.create_record(
+            actor,
             input
                 .as_object()
                 .ok_or_else(|| invalid("Invalid capture"))?,

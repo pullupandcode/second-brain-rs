@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use tokio::{io::AsyncWriteExt, sync::Mutex};
 
 use super::{
-    audit::{AuditInput, VaultWriteAuditStore, unique_id},
+    audit::{AuditInput, VaultWriteAuditStore, WriteActor, unique_id},
     markdown::{FrontmatterValue, parse_markdown},
     path::{canonical_vault_path_for_write, normalize_vault_path, resolve_vault_path_for_write},
     policy::PathPolicy,
@@ -85,6 +85,8 @@ pub struct VaultWriterOptions {
     pub quarantined_paths: HashSet<String>,
     /// Vault-relative trash directory.
     pub trash_path: String,
+    /// Proceed with a mutation even when its audit start record cannot be persisted.
+    pub audit_best_effort: bool,
 }
 /// One shared instance serializes mutations per normalized path.
 #[derive(Debug)]
@@ -92,6 +94,11 @@ pub struct VaultWriter {
     options: VaultWriterOptions,
     locks: Mutex<HashMap<String, Weak<Mutex<()>>>>,
     audit: Option<Arc<VaultWriteAuditStore>>,
+}
+#[derive(Debug)]
+enum AuditError {
+    Join,
+    Database,
 }
 enum Mutation<'a> {
     Create(&'a str, Option<&'a BTreeMap<String, FrontmatterValue>>),
@@ -123,17 +130,23 @@ impl VaultWriter {
             audit,
         }
     }
+    /// Whether mutations may proceed when the audit store cannot record them.
+    #[must_use]
+    pub const fn audit_best_effort(&self) -> bool {
+        self.options.audit_best_effort
+    }
     /// Create a note (or framework metadata file) without overwriting an existing path.
     /// # Errors
     /// Returns policy, filesystem, serialization, or existence errors.
     // NOT cancel-safe: interrupted operations leave an incomplete audit diagnostic.
     pub async fn create_note(
         &self,
+        actor: &WriteActor,
         path: &str,
         content: &str,
         frontmatter: Option<&BTreeMap<String, FrontmatterValue>>,
     ) -> Result<WriteResult, VaultWriteError> {
-        self.mutate(path, None, Mutation::Create(content, frontmatter))
+        self.mutate(actor, path, None, Mutation::Create(content, frontmatter))
             .await
     }
     /// Replace a file after validating its base hash and cooldown.
@@ -142,12 +155,14 @@ impl VaultWriter {
     // NOT cancel-safe: interrupted operations leave an incomplete audit diagnostic.
     pub async fn replace_note(
         &self,
+        actor: &WriteActor,
         path: &str,
         content: &str,
         base_sha256: &str,
         frontmatter: Option<&BTreeMap<String, FrontmatterValue>>,
     ) -> Result<WriteResult, VaultWriteError> {
         self.mutate(
+            actor,
             path,
             Some(base_sha256),
             Mutation::Replace(content, frontmatter),
@@ -160,12 +175,18 @@ impl VaultWriter {
     // NOT cancel-safe: interrupted operations leave an incomplete audit diagnostic.
     pub async fn update_frontmatter(
         &self,
+        actor: &WriteActor,
         path: &str,
         updates: &BTreeMap<String, FrontmatterValue>,
         base_sha256: &str,
     ) -> Result<WriteResult, VaultWriteError> {
-        self.mutate(path, Some(base_sha256), Mutation::Frontmatter(updates))
-            .await
+        self.mutate(
+            actor,
+            path,
+            Some(base_sha256),
+            Mutation::Frontmatter(updates),
+        )
+        .await
     }
     /// Replace the content between an existing ordered marker pair.
     /// # Errors
@@ -173,13 +194,19 @@ impl VaultWriter {
     // NOT cancel-safe: interrupted operations leave an incomplete audit diagnostic.
     pub async fn replace_section_by_marker(
         &self,
+        actor: &WriteActor,
         path: &str,
         marker: &str,
         content: &str,
         base_sha256: &str,
     ) -> Result<WriteResult, VaultWriteError> {
-        self.mutate(path, Some(base_sha256), Mutation::Marker(marker, content))
-            .await
+        self.mutate(
+            actor,
+            path,
+            Some(base_sha256),
+            Mutation::Marker(marker, content),
+        )
+        .await
     }
     /// Move a note into the configured trash without overwriting older trash.
     /// # Errors
@@ -187,10 +214,12 @@ impl VaultWriter {
     // NOT cancel-safe: interrupted operations leave an incomplete audit diagnostic.
     pub async fn delete_note(
         &self,
+        actor: &WriteActor,
         path: &str,
         base_sha256: &str,
     ) -> Result<WriteResult, VaultWriteError> {
-        self.mutate(path, Some(base_sha256), Mutation::Delete).await
+        self.mutate(actor, path, Some(base_sha256), Mutation::Delete)
+            .await
     }
     /// Permanently remove a note after validating its base hash and cooldown.
     /// # Errors
@@ -198,14 +227,16 @@ impl VaultWriter {
     // NOT cancel-safe: interrupted operations leave an incomplete audit diagnostic.
     pub async fn hard_delete_note(
         &self,
+        actor: &WriteActor,
         path: &str,
         base_sha256: &str,
     ) -> Result<WriteResult, VaultWriteError> {
-        self.mutate(path, Some(base_sha256), Mutation::HardDelete)
+        self.mutate(actor, path, Some(base_sha256), Mutation::HardDelete)
             .await
     }
     async fn mutate(
         &self,
+        actor: &WriteActor,
         path: &str,
         base: Option<&str>,
         mutation: Mutation<'_>,
@@ -256,14 +287,28 @@ impl VaultWriter {
             path: path.clone(),
             base_sha256: base.map(str::to_owned),
             metadata,
+            actor: actor.clone(),
         };
         let attempt = if let Some(audit) = &self.audit {
             let audit = Arc::clone(audit);
             let input = input.clone();
-            tokio::task::spawn_blocking(move || audit.record_write_started(&input))
+            let started = tokio::task::spawn_blocking(move || audit.record_write_started(&input))
                 .await
-                .ok()
-                .and_then(Result::ok)
+                .map_err(|_| AuditError::Join)
+                .and_then(|result| result.map_err(|_| AuditError::Database));
+            match started {
+                Ok(id) => Some(id),
+                Err(kind) => {
+                    tracing::error!(?kind, "write audit start record failed");
+                    if !self.options.audit_best_effort {
+                        return Err(VaultWriteError::new(
+                            "audit_unavailable",
+                            "Write audit store is unavailable",
+                        ));
+                    }
+                    None
+                }
+            }
         } else {
             None
         };
@@ -392,6 +437,12 @@ impl VaultWriter {
             Mutation::Replace(content, fm) => with_frontmatter(content, fm)?,
             Mutation::Frontmatter(updates) => {
                 let mut parsed = parse_markdown(&current);
+                if parsed.unsupported_frontmatter {
+                    return Err(VaultWriteError::new(
+                        "unsupported_frontmatter",
+                        "Existing frontmatter uses YAML this server cannot preserve; use replace_note",
+                    ));
+                }
                 parsed.frontmatter.extend(
                     updates
                         .iter()

@@ -17,13 +17,16 @@ discovery_authorization_server = "https://idp.example.com/application/o/second-b
 # Cache reuse TTL; 0 disables reuse. Failed/unknown-key refreshes are guarded.
 jwks_cache_ttl_seconds = 3600
 jwt_algorithms = ["RS256", "ES256"]
+# JWT mode requires https issuers. Set true only for local tests against an
+# http identity provider; key fetches are then exposed to network tampering.
+allow_insecure_issuers = false
 # Development only: missing/malformed headers or unknown scopes use this fallback.
 # Explicit development tokens can choose any known scope; they are not secure auth.
 development_default_scopes = []
 
 [index]
 # sqlite_path = "/path/to/state/index.sqlite" # default: {state_path}/index.sqlite
-# Compatibility setting: no background watcher is implemented.
+# Compatibility setting; see refresh_interval_seconds for change detection.
 watcher_polling = false
 ignored_globs = [
     ".obsidian/workspace*",
@@ -33,6 +36,9 @@ ignored_globs = [
 ]
 # Search/list exclusions; these are not a write prohibition.
 blocked_paths = []
+# Seconds between background scans for notes changed outside the server
+# (Obsidian, sync). A change triggers an index rebuild. 0 disables scanning.
+refresh_interval_seconds = 30
 
 [security]
 # Vault-relative hard denylist for ordinary reads, writes and framework access.
@@ -52,6 +58,9 @@ trash_path = ".trash/mcp"
 # Startup rotation threshold for successful-write rows; 0 disables rotation.
 retention_max_rows = 0
 # archive_path = "/path/to/state/audit-archive" # default: {state_path}/audit-archive
+# A mutation whose audit start record cannot be persisted is refused
+# (audit_unavailable). Set true to let such writes proceed with an error log.
+best_effort = false
 
 [framework]
 schema_path = "_meta/framework.yaml"

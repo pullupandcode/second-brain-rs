@@ -9,6 +9,10 @@ use second_brain_rs::{
 };
 use serde_json::json;
 
+fn actor() -> second_brain_rs::vault::audit::WriteActor {
+    second_brain_rs::vault::audit::WriteActor::new("test")
+}
+
 fn config(dir: &std::path::Path) -> Arc<ServerConfig> {
     Arc::new(
         parse_config(&format!(
@@ -58,6 +62,7 @@ async fn startup_rotates_oversized_audit_and_new_mutations_use_configured_trash(
         path: "old.md".into(),
         base_sha256: None,
         metadata: json!({}),
+        actor: second_brain_rs::vault::audit::WriteActor::new("test"),
     };
     audit.record_write(&input, "old1").unwrap();
     audit.record_write(&input, "old2").unwrap();
@@ -85,6 +90,7 @@ async fn startup_rotates_oversized_audit_and_new_mutations_use_configured_trash(
     );
     let created = runtime
         .dispatch(
+            &actor(),
             "create_note",
             json!({"path":"new.md","content":"new"})
                 .as_object()
@@ -94,6 +100,7 @@ async fn startup_rotates_oversized_audit_and_new_mutations_use_configured_trash(
         .unwrap();
     let deleted = runtime
         .dispatch(
+            &actor(),
             "delete_note",
             json!({"path":"new.md","base_sha256":created["resultSha256"]})
                 .as_object()
@@ -130,7 +137,7 @@ async fn malformed_mutation_inputs_do_not_create_files_or_audit_success() {
     ] {
         assert_eq!(
             runtime
-                .dispatch("create_note", input.as_object().unwrap())
+                .dispatch(&actor(), "create_note", input.as_object().unwrap())
                 .await
                 .unwrap_err()
                 .to_string(),
@@ -145,4 +152,90 @@ async fn malformed_mutation_inputs_do_not_create_files_or_audit_success() {
             .unwrap(),
         Vec::<serde_json::Value>::new()
     );
+}
+
+#[tokio::test]
+async fn hyphenated_search_terms_are_not_internal_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path());
+    tokio::fs::create_dir_all(&config.vault_path).await.unwrap();
+    tokio::fs::write(
+        format!("{}/dash.md", config.vault_path),
+        "# Dash\n\nthe hello-world program",
+    )
+    .await
+    .unwrap();
+    let runtime = Runtime::create(config).await.unwrap();
+    let hits = runtime
+        .dispatch(
+            &actor(),
+            "search",
+            json!({"query":"hello-world"}).as_object().unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(hits[0]["path"], "dash.md");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn state_files_are_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Arc::try_unwrap(config(dir.path())).ok().unwrap();
+    config.index.sqlite_path = format!("{}/index.sqlite", config.state_path);
+    tokio::fs::create_dir_all(&config.vault_path).await.unwrap();
+    let state = std::path::PathBuf::from(&config.state_path);
+    let _runtime = Runtime::create(Arc::new(config)).await.unwrap();
+    let mode =
+        |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&state), 0o700, "state dir");
+    assert_eq!(mode(&state.join("index.sqlite")), 0o600, "index");
+    assert_eq!(mode(&state.join("write-audit.sqlite")), 0o600, "audit");
+}
+
+#[tokio::test]
+async fn external_edits_become_searchable_without_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Arc::try_unwrap(config(dir.path())).ok().unwrap();
+    config.index.refresh_interval_seconds = 1;
+    tokio::fs::create_dir_all(&config.vault_path).await.unwrap();
+    let vault = std::path::PathBuf::from(&config.vault_path);
+    let runtime = Runtime::create(Arc::new(config)).await.unwrap();
+    tokio::fs::write(vault.join("new.md"), "# New\n\nzebra crossing")
+        .await
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let hits = runtime
+            .dispatch(
+                &actor(),
+                "search",
+                json!({"query":"zebra"}).as_object().unwrap(),
+            )
+            .await
+            .unwrap();
+        if hits.as_array().is_some_and(|hits| !hits.is_empty()) {
+            assert_eq!(hits[0]["path"], "new.md");
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "external edit never indexed"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
+#[tokio::test]
+async fn refresh_task_does_not_keep_runtime_alive() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = Arc::try_unwrap(config(dir.path())).ok().unwrap();
+    config.index.refresh_interval_seconds = 1;
+    tokio::fs::create_dir_all(&config.vault_path).await.unwrap();
+    let runtime = Runtime::create(Arc::new(config)).await.unwrap();
+    let weak = Arc::downgrade(&runtime);
+    drop(runtime);
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert!(weak.upgrade().is_none());
 }
