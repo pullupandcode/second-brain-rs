@@ -218,8 +218,8 @@ on a host you control rather than exposing its port.
 `RUST_LOG=debug ./second-brain-rs --config config.development.toml` increases JSON
 log verbosity. Keep `[logging] log_args = false` unless you deliberately want note
 arguments in logs. On PowerShell set `$env:RUST_LOG = 'debug'` before starting.
-There is no hot reload of TOML and no automatic filesystem watcher. Restart for
-configuration or external-index changes; use `skills_reload` and
+Restart after editing TOML. The index scans for external changes every 30 seconds
+by default. Use `skills_reload` and
 `framework_reload` only for their respective vault-backed definitions.
 
 For implementation tests, toolchains and contribution rules see

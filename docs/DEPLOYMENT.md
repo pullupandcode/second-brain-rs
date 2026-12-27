@@ -158,9 +158,9 @@ Preserve your configuration and state; do not overwrite them with sample files.
 For rollback, retain the previous executable and its matching backup. Do not
 assume an older binary can read a future version's state format.
 
-Search/link indexes rebuild at startup and after server mutations. External edits
-are visible to direct reads, but search may remain stale until a rebuild; there
-is no background watcher. Conflict quarantine is a startup snapshot: resolve sync
+Search and link indexes rebuild at startup, after server mutations and when the
+periodic scan detects external edits. The default interval is 30 seconds. Set
+`index.refresh_interval_seconds = 0` to disable scans. Resolve sync
 conflicts externally and restart before retrying affected writes.
 
 Audit rotation runs at startup when configured and can defer while attempts are

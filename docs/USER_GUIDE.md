@@ -5,8 +5,7 @@ Streamable HTTP MCP. It reads and searches notes, performs guarded writes,
 creates framework records and captures, manages daily notes, and serves private
 skills as MCP prompts. It is a server, not a chat UI or an identity provider.
 
-These instructions describe **v0.5.2**, reviewed against the implementation on
-2026-09-21. Start with a disposable vault before connecting an existing collection.
+These instructions describe **v0.6.0**. Start with a disposable vault before connecting an existing collection.
 
 ## Choose your path
 

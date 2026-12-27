@@ -12,6 +12,8 @@ requires no bump.
 | B | Planned 0.3.0; included in 0.5.0 | Atomic audited writes, deletion and recovery |
 | C | Planned 0.4.0; included in 0.5.0 | Framework schemas/records, captures, daily notes |
 | D (including B/C) | 0.5.0 | Production JWT/JWKS, auth hardening, final parity and deployment docs |
+| Maintenance | 0.5.1 and 0.5.2 | Storage recovery fixes and automated native releases |
+| Configuration, tracing and hardening | 0.6.0 | #54, #57, #55 and #56, including breaking Rust API changes |
 
 PR #52 was approved and merged first on 2026-09-18 at `8b98349`, bringing B, C
 and D into main together. PR #50 is superseded by that merge. PR #49 merged at

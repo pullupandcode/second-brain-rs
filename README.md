@@ -2,7 +2,7 @@
 
 A Rust Streamable HTTP MCP server for Markdown vaults, targeting
 [`second-brain-mcp` v1.1.1](https://github.com/pullupandcode/second-brain-mcp/tree/48b272337a6ef7e381fd175b2ff1844c02cebd7a).
-Release **v0.5.2** provides native executables for Linux x86-64, Windows x86-64,
+Release **v0.6.0** provides native executables for Linux x86-64, Windows x86-64,
 and macOS Apple Silicon/Intel. It supports note search and audited edits,
 frameworks and records, captures, daily notes, private skill prompts, and JWT
 authentication. No Rust installation is needed for a packaged executable.
