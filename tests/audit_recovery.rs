@@ -56,7 +56,10 @@ fn completion_failure_keeps_attempt_in_recovery_and_rolls_back_success() {
             .is_err()
     );
     assert_eq!(store.list_incomplete_writes(None).unwrap().len(), 1);
-    assert!(store.list_recent_writes(None).unwrap().is_empty());
+    assert_eq!(
+        store.list_recent_writes(None).unwrap(),
+        Vec::<serde_json::Value>::new()
+    );
     let terminals: i64 = db
         .query_row(
             "SELECT count(*) FROM write_audit_attempts WHERE event_type='succeeded'",
@@ -69,7 +72,10 @@ fn completion_failure_keeps_attempt_in_recovery_and_rolls_back_success() {
     store
         .record_write_completed(&input(), Some(&pending), "hash")
         .unwrap();
-    assert!(store.list_incomplete_writes(None).unwrap().is_empty());
+    assert_eq!(
+        store.list_incomplete_writes(None).unwrap(),
+        Vec::<serde_json::Value>::new()
+    );
     assert_eq!(store.list_recent_writes(None).unwrap().len(), 1);
 }
 #[test]
@@ -79,7 +85,10 @@ fn completion_without_start_still_records_best_effort_provenance() {
         .record_write_completed(&input(), None, "hash")
         .unwrap();
     assert_eq!(store.list_recent_writes(None).unwrap().len(), 1);
-    assert!(store.list_incomplete_writes(None).unwrap().is_empty());
+    assert_eq!(
+        store.list_incomplete_writes(None).unwrap(),
+        Vec::<serde_json::Value>::new()
+    );
 }
 
 #[test]
@@ -96,7 +105,10 @@ fn terminal_insert_failure_does_not_create_provenance() {
             .is_err()
     );
     assert_eq!(store.list_incomplete_writes(None).unwrap().len(), 1);
-    assert!(store.list_recent_writes(None).unwrap().is_empty());
+    assert_eq!(
+        store.list_recent_writes(None).unwrap(),
+        Vec::<serde_json::Value>::new()
+    );
 }
 
 #[tokio::test]
@@ -131,7 +143,10 @@ async fn writer_preserves_completed_note_and_pending_recovery_on_audit_failure()
         std::fs::read_to_string(dir.path().join("completed.md")).unwrap(),
         "complete"
     );
-    assert!(audit.list_recent_writes(None).unwrap().is_empty());
+    assert_eq!(
+        audit.list_recent_writes(None).unwrap(),
+        Vec::<serde_json::Value>::new()
+    );
     assert_eq!(audit.list_incomplete_writes(None).unwrap().len(), 1);
 }
 
