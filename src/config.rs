@@ -67,6 +67,8 @@ pub struct ServerConfig {
     pub ocr: OcrConfig,
     /// Logging settings.
     pub logging: LoggingConfig,
+    /// Trace export settings, absent when disabled.
+    pub otlp: Option<OtlpConfig>,
     /// Vault skill maps.
     pub skills: SkillsConfig,
     /// Security policy settings.
@@ -174,6 +176,81 @@ pub struct OcrConfig {
     pub enabled: bool,
 }
 
+/// OTLP/HTTP trace export settings.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct OtlpConfig {
+    /// Complete traces URL, including the signal path.
+    pub endpoint: Url,
+    /// OpenTelemetry service.name.
+    pub service_name: String,
+    /// Optional deployment environment reported to the collector.
+    pub environment: Option<String>,
+    /// Optional header name and environment variable containing its value.
+    pub authentication: Option<(axum::http::HeaderName, String)>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawOtlp {
+    enabled: bool,
+    endpoint: String,
+    service_name: String,
+    environment: Option<String>,
+    api_key_env: Option<String>,
+    api_key_header: Option<String>,
+}
+
+impl RawOtlp {
+    fn validate(self) -> Result<Option<OtlpConfig>, ConfigError> {
+        if !self.enabled {
+            return Ok(None);
+        }
+        let endpoint = parse_http_url(&self.endpoint, "otlp.endpoint")?;
+        if !endpoint.username().is_empty()
+            || endpoint.password().is_some()
+            || endpoint.fragment().is_some()
+        {
+            return Err(invalid(
+                "otlp.endpoint cannot contain credentials or a fragment",
+            ));
+        }
+        if self
+            .environment
+            .as_ref()
+            .is_some_and(|name| name.trim().is_empty())
+        {
+            return Err(invalid("otlp.environment must not be blank"));
+        }
+        let authentication = match (self.api_key_header, self.api_key_env) {
+            (None, None) => None,
+            (Some(header), Some(env)) => {
+                if endpoint.scheme() != "https"
+                    && !matches!(
+                        endpoint.host_str(),
+                        Some("localhost" | "127.0.0.1" | "[::1]")
+                    )
+                {
+                    return Err(invalid(
+                        "authenticated otlp.endpoint requires HTTPS outside loopback",
+                    ));
+                }
+                let header = header
+                    .parse()
+                    .map_err(|_| invalid("invalid otlp.api_key_header"))?;
+                Some((header, non_empty(env, "otlp.api_key_env")?))
+            }
+            _ => return Err(invalid("set both otlp.api_key_header and otlp.api_key_env")),
+        };
+        Ok(Some(OtlpConfig {
+            endpoint,
+            service_name: non_empty(self.service_name, "otlp.service_name")?,
+            environment: self.environment,
+            authentication,
+        }))
+    }
+}
+
 /// Logging configuration.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -239,6 +316,8 @@ struct RawConfig {
     #[serde(default)]
     ocr: RawOcr,
     logging: RawLogging,
+    #[serde(default)]
+    otlp: RawOtlp,
     #[serde(default)]
     security: RawSecurity,
     #[serde(default)]
@@ -422,6 +501,7 @@ impl RawConfig {
             ocr: OcrConfig {
                 enabled: self.ocr.enabled,
             },
+            otlp: self.otlp.validate()?,
             logging: LoggingConfig {
                 log_args: self.logging.log_args,
             },
@@ -553,6 +633,37 @@ log_args = false
 #[cfg(test)]
 mod tests {
     use super::{tests_support::MINIMAL, *};
+
+    #[test]
+    fn otlp_is_optional_and_validates_enabled_settings() {
+        let parse = |fields: &str| parse_config(&format!("{MINIMAL}\n[otlp]\n{fields}"));
+        assert!(parse_config(MINIMAL).unwrap().otlp.is_none());
+        assert!(parse("enabled = false").unwrap().otlp.is_none());
+        assert!(parse("enabled = true").is_err());
+        let base = r#"enabled = true
+endpoint = "https://collector.example/v1/traces"
+service_name = "custom-service""#;
+        let cfg = parse(base).unwrap().otlp.unwrap();
+        assert_eq!(cfg.service_name, "custom-service");
+        assert!(cfg.authentication.is_none());
+        assert!(cfg.environment.is_none());
+        assert!(parse(&format!("{base}\nenvironment = ' '")).is_err());
+        let trial = parse(&format!("{base}\nenvironment = 'trial'")).unwrap();
+        assert_eq!(trial.otlp.unwrap().environment.as_deref(), Some("trial"));
+        let keyed = format!("{base}\napi_key_env = 'TEST_KEY'");
+        assert!(parse(&keyed).is_err());
+        let keyed = format!("{keyed}\napi_key_header = 'x-ingest-key'");
+        assert!(
+            parse(&keyed)
+                .unwrap()
+                .otlp
+                .unwrap()
+                .authentication
+                .is_some()
+        );
+        assert!(parse(&keyed.replace("https:", "http:")).is_err());
+        assert!(parse(&keyed.replace("x-ingest-key", "bad header")).is_err());
+    }
 
     #[test]
     fn parses_minimal_config_with_defaults() {
