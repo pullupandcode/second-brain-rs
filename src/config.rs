@@ -648,8 +648,11 @@ service_name = "custom-service""#;
         assert!(cfg.authentication.is_none());
         assert!(cfg.environment.is_none());
         assert!(parse(&format!("{base}\nenvironment = ' '")).is_err());
-        let trial = parse(&format!("{base}\nenvironment = 'trial'")).unwrap();
-        assert_eq!(trial.otlp.unwrap().environment.as_deref(), Some("trial"));
+        let staging = parse(&format!("{base}\nenvironment = 'staging'")).unwrap();
+        assert_eq!(
+            staging.otlp.unwrap().environment.as_deref(),
+            Some("staging")
+        );
         let keyed = format!("{base}\napi_key_env = 'TEST_KEY'");
         assert!(parse(&keyed).is_err());
         let keyed = format!("{keyed}\napi_key_header = 'x-ingest-key'");
