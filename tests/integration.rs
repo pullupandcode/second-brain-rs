@@ -265,7 +265,7 @@ async fn conflicts_are_reported_and_excluded_from_search() {
         .dispatch("search", &args(json!({ "query": "conflicted" })))
         .await
         .unwrap();
-    assert!(hits.as_array().unwrap().is_empty());
+    assert_eq!(hits, json!([]));
 }
 
 #[tokio::test]
@@ -627,7 +627,7 @@ async fn skill_and_map_aliases_protect_canonical_targets() {
         .dispatch("search", &args(json!({"query":"Secret"})))
         .await
         .unwrap();
-    assert!(hits.as_array().unwrap().is_empty());
+    assert_eq!(hits, json!([]));
 }
 
 #[test]
@@ -774,14 +774,12 @@ async fn hard_denies_cover_configured_case_aliases_and_skill_reload() {
                     .await
                     .is_err()
             );
-            assert!(
+            assert_eq!(
                 runtime
                     .dispatch("search", &args(json!({"query":"skillcanary"})))
                     .await
-                    .unwrap()
-                    .as_array()
-                    .unwrap()
-                    .is_empty()
+                    .unwrap(),
+                json!([])
             );
         }
         assert!(
@@ -811,14 +809,12 @@ async fn hard_denies_cover_configured_case_aliases_and_skill_reload() {
                 .iter()
                 .any(|entry| entry["path"].as_str().unwrap().starts_with("restricted/"))
         );
-        assert!(
+        assert_eq!(
             runtime
                 .dispatch("search", &args(json!({"query":"casecanary"})))
                 .await
-                .unwrap()
-                .as_array()
-                .unwrap()
-                .is_empty()
+                .unwrap(),
+            json!([])
         );
         assert!(
             runtime
@@ -873,14 +869,12 @@ async fn hard_denies_normalize_unicode_across_reads_and_skill_reload() {
                     .await
                     .is_err()
             );
-            assert!(
+            assert_eq!(
                 runtime
                     .dispatch("search", &args(json!({"query":"unicodeskillcanary"})))
                     .await
-                    .unwrap()
-                    .as_array()
-                    .unwrap()
-                    .is_empty()
+                    .unwrap(),
+                json!([])
             );
         }
         assert!(
@@ -906,14 +900,12 @@ async fn hard_denies_normalize_unicode_across_reads_and_skill_reload() {
                 .iter()
                 .any(|entry| entry["path"] == private_path)
         );
-        assert!(
+        assert_eq!(
             runtime
                 .dispatch("search", &args(json!({"query":"normalizationcanary"})))
                 .await
-                .unwrap()
-                .as_array()
-                .unwrap()
-                .is_empty()
+                .unwrap(),
+            json!([])
         );
         assert!(policy.is_blocked("Uncre\u{301}ated/missing/new.md"));
         assert!(
@@ -1277,7 +1269,10 @@ async fn mcp_storage_blocking_and_recovery_diagnostics() {
         assert_eq!(denied["error"]["data"]["code"], code, "{denied}");
     }
     let audit = VaultWriteAuditStore::open(&dir.path().join("state/write-audit.sqlite")).unwrap();
-    assert!(audit.list_recent_writes(None).unwrap().is_empty());
+    assert_eq!(
+        audit.list_recent_writes(None).unwrap(),
+        Vec::<serde_json::Value>::new()
+    );
     let attempt = audit
         .record_write_started(&AuditInput {
             operation: "replace_note".into(),

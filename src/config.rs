@@ -706,8 +706,8 @@ service_name = "custom-service""#;
     #[test]
     fn blocked_paths_default_empty() {
         let cfg = parse_config(MINIMAL).unwrap();
-        assert!(cfg.security.blocked_paths.is_empty());
-        assert!(cfg.index.blocked_paths.is_empty());
+        assert_eq!(cfg.security.blocked_paths, Vec::<String>::new());
+        assert_eq!(cfg.index.blocked_paths, Vec::<String>::new());
     }
 
     #[test]
