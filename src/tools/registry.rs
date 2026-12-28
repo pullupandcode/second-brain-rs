@@ -14,6 +14,15 @@ pub enum OptionalFeature {
     Ocr,
 }
 
+/// Classify the most consequential operation allowed by any valid input.
+/// For example, `daily_note_get` can create a missing note despite its read scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ToolEffect {
+    ReadOnly,
+    Additive,
+    Destructive,
+}
+
 /// A tool's static definition.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -24,6 +33,7 @@ pub struct ToolDefinition {
     pub required_scope: Scope,
     /// Human description.
     pub description: &'static str,
+    pub(crate) effect: ToolEffect,
     /// Optional feature gate.
     pub optional_feature: Option<OptionalFeature>,
 }
@@ -31,20 +41,27 @@ pub struct ToolDefinition {
 const fn tool(
     name: &'static str,
     required_scope: Scope,
+    effect: ToolEffect,
     description: &'static str,
 ) -> ToolDefinition {
     ToolDefinition {
         name,
         required_scope,
+        effect,
         description,
         optional_feature: None,
     }
 }
 
-const fn ocr_tool(name: &'static str, description: &'static str) -> ToolDefinition {
+const fn ocr_tool(
+    name: &'static str,
+    effect: ToolEffect,
+    description: &'static str,
+) -> ToolDefinition {
     ToolDefinition {
         name,
         required_scope: Scope::Admin,
+        effect,
         description,
         optional_feature: Some(OptionalFeature::Ocr),
     }
@@ -55,157 +72,204 @@ pub static BASE_TOOLS: &[ToolDefinition] = &[
     tool(
         "read_note",
         Scope::VaultRead,
+        ToolEffect::ReadOnly,
         "Read content plus parsed frontmatter.",
     ),
     tool(
         "create_note",
         Scope::VaultWrite,
+        ToolEffect::Additive,
         "Create a note and fail if the path exists.",
     ),
     tool(
         "replace_note",
         Scope::VaultWrite,
+        ToolEffect::Destructive,
         "Replace a full note body with optimistic concurrency.",
     ),
     tool(
         "delete_note",
         Scope::VaultDelete,
+        ToolEffect::Destructive,
         "Move a note into the configured MCP trash path.",
     ),
     tool(
         "hard_delete_note",
         Scope::VaultDeleteHard,
+        ToolEffect::Destructive,
         "Remove a note from disk with optimistic concurrency.",
     ),
     tool(
         "list_folder",
         Scope::VaultRead,
+        ToolEffect::ReadOnly,
         "List notes under a vault path.",
     ),
-    tool("search", Scope::VaultRead, "Search indexed notes."),
+    tool(
+        "search",
+        Scope::VaultRead,
+        ToolEffect::ReadOnly,
+        "Search indexed notes.",
+    ),
     tool(
         "get_backlinks",
         Scope::VaultRead,
+        ToolEffect::ReadOnly,
         "List notes linking to a path.",
     ),
     tool(
         "get_outgoing_links",
         Scope::VaultRead,
+        ToolEffect::ReadOnly,
         "List links from a path.",
     ),
     tool(
         "update_frontmatter",
         Scope::VaultWrite,
+        ToolEffect::Destructive,
         "Merge frontmatter keys.",
     ),
     tool(
         "replace_section_by_marker",
         Scope::VaultWrite,
+        ToolEffect::Destructive,
         "Replace an MCP-owned marker section.",
     ),
     tool(
         "list_vault_conflicts",
         Scope::Admin,
+        ToolEffect::ReadOnly,
         "List active conflict quarantine state.",
     ),
     tool(
         "inbox_capture",
         Scope::VaultCapture,
+        ToolEffect::Destructive,
         "Create or update inbox capture content.",
     ),
     tool(
         "capture_for_date",
         Scope::VaultCapture,
+        ToolEffect::Additive,
         "Create a capture record for a date.",
     ),
-    tool("daily_note_get", Scope::VaultRead, "Read a daily note."),
+    tool(
+        "daily_note_get",
+        Scope::VaultRead,
+        ToolEffect::Additive,
+        "Read a daily note or create it from the template if missing.",
+    ),
     tool(
         "daily_note_append",
         Scope::DailyAppend,
+        ToolEffect::Additive,
         "Append inside a writable daily note marker.",
     ),
     tool(
         "daily_note_repair_markers",
         Scope::Admin,
+        ToolEffect::Additive,
         "Repair missing daily note markers.",
     ),
     tool(
         "create_record",
         Scope::VaultWrite,
+        ToolEffect::Additive,
         "Create a type-driven framework record.",
     ),
     tool(
         "find_maps",
         Scope::VaultRead,
+        ToolEffect::ReadOnly,
         "Find framework map or index notes.",
     ),
     tool(
         "list_record_types",
         Scope::VaultRead,
+        ToolEffect::ReadOnly,
         "List effective framework record types.",
     ),
     tool(
         "get_vault_structure",
         Scope::VaultRead,
+        ToolEffect::ReadOnly,
         "Return folder map and framework type list.",
     ),
     tool(
         "link_to_page",
         Scope::VaultRead,
+        ToolEffect::ReadOnly,
         "Return a stable OCR page wikilink.",
     ),
     tool(
         "list_write_recovery_diagnostics",
         Scope::Admin,
+        ToolEffect::ReadOnly,
         "List write attempts without terminal audit events.",
     ),
     tool(
         "skills_list",
         Scope::Admin,
+        ToolEffect::ReadOnly,
         "List configured in-vault skill load diagnostics.",
     ),
     tool(
         "skills_reload",
         Scope::Admin,
+        ToolEffect::Destructive,
         "Reload configured in-vault skills from skills maps.",
     ),
     tool(
         "framework_init",
         Scope::Admin,
+        ToolEffect::Destructive,
         "Create a starter framework schema.",
     ),
     tool(
         "framework_reload",
         Scope::Admin,
-        "Reload framework schema files.",
+        ToolEffect::ReadOnly,
+        "Validate registered framework overlays and report their status.",
     ),
     tool(
         "framework_register",
         Scope::Admin,
+        ToolEffect::Destructive,
         "Register a framework overlay.",
     ),
     tool(
         "framework_unregister",
         Scope::Admin,
+        ToolEffect::Destructive,
         "Unregister a framework overlay.",
     ),
     tool(
         "framework_list",
         Scope::Admin,
+        ToolEffect::ReadOnly,
         "List registered framework schemas.",
     ),
     tool(
         "framework_compose",
         Scope::Admin,
+        ToolEffect::ReadOnly,
         "Return the effective framework schema.",
     ),
 ];
 
 /// The 3 OCR tools, present only when OCR is enabled.
 pub static OCR_TOOLS: &[ToolDefinition] = &[
-    ocr_tool("ocr_notebook", "Queue OCR for a notebook."),
-    ocr_tool("ocr_status", "Poll OCR job state."),
-    ocr_tool("ocr_renumber_notebook", "Force notebook page renumbering."),
+    ocr_tool(
+        "ocr_notebook",
+        ToolEffect::Additive,
+        "Queue OCR for a notebook.",
+    ),
+    ocr_tool("ocr_status", ToolEffect::ReadOnly, "Poll OCR job state."),
+    ocr_tool(
+        "ocr_renumber_notebook",
+        ToolEffect::Additive,
+        "Force notebook page renumbering.",
+    ),
 ];
 
 /// Build the active tool registry.
@@ -455,13 +519,19 @@ mod tests {
     }
 
     #[test]
-    fn read_scope_sees_only_read_tools() {
+    fn read_scope_includes_create_on_missing_daily_get() {
         let tools = create_tool_registry(false);
         let scopes = HashSet::from([Scope::VaultRead]);
         let visible = list_tools_for_scopes(&scopes, &tools);
         assert!(visible.iter().any(|t| t.name == "read_note"));
         assert!(!visible.iter().any(|t| t.name == "create_note"));
         assert!(visible.iter().all(|t| t.required_scope == Scope::VaultRead));
+        let mutating: Vec<_> = visible
+            .iter()
+            .filter(|tool| tool.effect != ToolEffect::ReadOnly)
+            .map(|tool| tool.name)
+            .collect();
+        assert_eq!(mutating, ["daily_note_get"]);
     }
 
     #[test]

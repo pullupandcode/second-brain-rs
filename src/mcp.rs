@@ -8,7 +8,7 @@ use rmcp::{
         CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
         GetPromptRequestParams, GetPromptResponse, GetPromptResult, InitializeResult,
         ListPromptsResult, ListToolsResult, PaginatedRequestParams, Prompt, PromptMessage, Role,
-        ServerCapabilities, Tool,
+        ServerCapabilities, Tool, ToolAnnotations,
     },
     service::RequestContext,
 };
@@ -21,7 +21,8 @@ use crate::{
     observability::{OperationalLogEntry, ToolCallResult, log_operational, redact_arguments},
     runtime::{DispatchError, Runtime},
     tools::registry::{
-        ToolDefinition, create_tool_registry, input_schema_for_tool, list_tools_for_scopes,
+        ToolDefinition, ToolEffect, create_tool_registry, input_schema_for_tool,
+        list_tools_for_scopes,
     },
     vault::audit::WriteActor,
 };
@@ -72,6 +73,14 @@ impl SecondBrainHandler {
             .collect()
     }
 
+    /// One descriptor format for both MCP tools/list and HTTP GET /tools.
+    pub(crate) fn tool_descriptors(&self, auth: &AuthContext) -> Vec<Tool> {
+        list_tools_for_scopes(&auth.scopes, &self.inner.tools)
+            .into_iter()
+            .map(tool_to_rmcp)
+            .collect()
+    }
+
     /// Whether the named tool may be called with the given scopes.
     #[must_use]
     pub fn tool_allowed(&self, auth: &AuthContext, name: &str) -> ToolAccess {
@@ -95,13 +104,17 @@ pub enum ToolAccess {
     Unknown,
 }
 
-fn tool_to_rmcp(name: &'static str, description: &'static str, schema: Value) -> Tool {
-    let object = if let Value::Object(map) = schema {
-        map
+fn tool_to_rmcp(tool: &ToolDefinition) -> Tool {
+    let schema = if let Value::Object(object) = input_schema_for_tool(tool.name) {
+        object
     } else {
-        serde_json::Map::new()
+        Map::new()
     };
-    Tool::new(name, description, Arc::new(object))
+    let annotations = ToolAnnotations::new()
+        .read_only(tool.effect == ToolEffect::ReadOnly)
+        .destructive(tool.effect == ToolEffect::Destructive)
+        .open_world(false);
+    Tool::new(tool.name, tool.description, Arc::new(schema)).with_annotations(annotations)
 }
 
 impl ServerHandler for SecondBrainHandler {
@@ -137,12 +150,8 @@ impl ServerHandler for SecondBrainHandler {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListToolsResult, ErrorData>> + Send {
-        let tools = request_auth(&context).map_or_else(Vec::new, |auth| {
-            self.visible_tools(auth)
-                .into_iter()
-                .map(|(name, description, schema)| tool_to_rmcp(name, description, schema))
-                .collect()
-        });
+        let tools =
+            request_auth(&context).map_or_else(Vec::new, |auth| self.tool_descriptors(auth));
         std::future::ready(Ok(ListToolsResult::with_all_items(tools)))
     }
 
