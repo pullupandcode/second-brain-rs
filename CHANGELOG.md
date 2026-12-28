@@ -2,7 +2,15 @@
 
 ## [Unreleased]
 
-- Advertise MCP `readOnlyHint`, `destructiveHint` and `openWorldHint` on every tool in `tools/list` and HTTP `GET /tools`. Read-only clients can identify tools such as `search` and `read_note`. Existing permissions are unchanged.
+## [0.6.1] - 2026-12-28
+
+### Fixed
+
+- ChatGPT and other MCP clients can now identify read-only tools such as `search` and `read_note` (#59). Both `tools/list` and HTTP `GET /tools` return `readOnlyHint`, `destructiveHint` and `openWorldHint` for every tool. `daily_note_get` remains write-capable because it can create a missing note.
+
+### After upgrading
+
+Restart the server and refresh your client's cached tool list. Existing permissions and configuration are unchanged.
 
 ## [0.6.0] - 2026-12-27
 

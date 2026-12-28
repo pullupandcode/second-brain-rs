@@ -1,6 +1,6 @@
 # Authentik
 
-Use this with second-brain-rs **v0.6.0** and an Authentik installation matching
+Use this with second-brain-rs **v0.6.1** and an Authentik installation matching
 the current OAuth2/OIDC provider documentation checked on **2026-09-21**.
 These instructions were source/documentation reviewed, not exercised against a
 live Authentik deployment. Menu labels can vary by installed release.
@@ -76,7 +76,7 @@ location = /application/o/brain/.well-known/jwks.json {
 }
 ```
 
-This serves the public key set directly at the URL computed by v0.6.0. It does
+This serves the public key set directly at the URL computed by v0.6.1. It does
 not change the provider issuer or sign tokens. Exempt this public-key location
 from any additional proxy login gate. Do not redirect it to the native URL.
 See [why the alias is necessary](../AUTHENTICATION.md#jwks-routing-a-required-provider-adaptation).

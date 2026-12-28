@@ -14,6 +14,7 @@ requires no bump.
 | D (including B/C) | 0.5.0 | Production JWT/JWKS, auth hardening, final parity and deployment docs |
 | Maintenance | 0.5.1 and 0.5.2 | Storage recovery fixes and automated native releases |
 | Configuration, tracing and hardening | 0.6.0 | #54, #57, #55 and #56, including breaking Rust API changes |
+| MCP tool discovery | 0.6.1 | #59, read-only and mutation hints for clients |
 
 PR #52 was approved and merged first on 2026-09-18 at `8b98349`, bringing B, C
 and D into main together. PR #50 is superseded by that merge. PR #49 merged at
