@@ -1,6 +1,6 @@
 # Authentication and authorization
 
-This guide describes second-brain-rs **v0.6.0**. Start with the
+This guide describes second-brain-rs **v0.6.1**. Start with the
 [local setup](GETTING_STARTED.md), then use [Authentik](oidc/authentik.md),
 [Authelia](oidc/authelia.md), or [Keycloak](oidc/keycloak.md) for production.
 The provider guides were checked against official documentation on 2026-09-21;
@@ -72,7 +72,7 @@ metadata, not authorization rules. Groups, realm roles, email addresses, and
 
 ## JWKS routing: a required provider adaptation
 
-v0.6.0 does **not** discover keys through OIDC metadata or its `jwks_uri`, and
+v0.6.1 does **not** discover keys through OIDC metadata or its `jwks_uri`, and
 there is **no `jwks_url` configuration option**. The server computes
 `issuer_url.join(".well-known/jwks.json")`. A path without a final slash loses
 its last segment during that relative resolution:
@@ -92,7 +92,7 @@ the surrounding HTTPS virtual host and normal provider proxy remain yours.
 
 **Origin-only issuer limitation:** Rust normalizes `https://auth.example.com`
 to `https://auth.example.com/`. A provider that signs the former, without a
-slash, cannot authenticate directly in v0.6.0. Typing the no-slash value into
+slash, cannot authenticate directly in v0.6.1. Typing the no-slash value into
 TOML does not avoid normalization. A JWKS alias cannot fix this signed-claim
 mismatch. The [Authelia guide](oidc/authelia.md) explains its root-hosted blocker
 and a separately configured subpath deployment.

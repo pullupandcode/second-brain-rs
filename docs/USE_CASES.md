@@ -1,6 +1,6 @@
 # Practical use cases
 
-These workflows target v0.6.0. Follow [Getting started](GETTING_STARTED.md), then
+These workflows target v0.6.1. Follow [Getting started](GETTING_STARTED.md), then
 load the `sb_call` shell helper from [Development](DEVELOPMENT.md). It accepts a
 tool name and a JSON arguments object and prints the raw JSON-RPC response.
 Examples use `jq` to construct JSON safely and extract returned hashes.
