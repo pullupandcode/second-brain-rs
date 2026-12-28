@@ -390,18 +390,7 @@ async fn list_tools(State(state): State<AppState>, request: axum::extract::Reque
     crate::observability::log_authentication(&authenticated, peer_ip(&request));
     match authenticated {
         Ok(auth) => {
-            let tools: Vec<_> = state
-                .handler
-                .visible_tools(&auth)
-                .into_iter()
-                .map(|(name, description, schema)| {
-                    serde_json::json!({
-                        "name": name,
-                        "description": description,
-                        "inputSchema": schema,
-                    })
-                })
-                .collect();
+            let tools = state.handler.tool_descriptors(&auth);
             Json(serde_json::json!({ "tools": tools })).into_response()
         }
         Err(error) => auth_error_response(&error),

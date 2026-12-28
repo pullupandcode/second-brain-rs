@@ -7,6 +7,21 @@ This reference describes v0.6.0: **31 base tools plus 3 optional OCR tools**.
 [Authentication](AUTHENTICATION.md). Local `sb_call` examples use the helper in
 [Development](DEVELOPMENT.md).
 
+## Read-only discovery
+
+MCP `tools/list` and HTTP `GET /tools` return the same scope-filtered tool
+descriptors. Clients such as ChatGPT can use `annotations.readOnlyHint` to
+identify tools that only retrieve or compute information. For example,
+`search` and `read_note` advertise `true`. To read an existing daily note
+without creating one, use `read_note` with `Calendar/Days/YYYY-MM-DD.md`.
+`daily_note_get` advertises `false` because it can create a missing file.
+
+The hints describe all supported inputs. `inbox_capture` can replace an
+existing capture, so it always advertises `destructiveHint: true`. All tools
+operate within the configured vault and server state (`openWorldHint: false`).
+Scopes still control discovery and authorization. Clients that cache tool
+definitions need to refresh their tool list after upgrading.
+
 ## Calling tools and reading results
 
 Send an MCP `tools/call` request with `params.name` and an `arguments` object.

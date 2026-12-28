@@ -75,7 +75,12 @@ async fn fixture() -> (tempfile::TempDir, Arc<ServerConfig>) {
 }
 
 async fn spawn() -> (tempfile::TempDir, String) {
-    let (dir, config) = fixture().await;
+    spawn_with_ocr(false).await
+}
+
+async fn spawn_with_ocr(enabled: bool) -> (tempfile::TempDir, String) {
+    let (dir, mut config) = fixture().await;
+    Arc::make_mut(&mut config).ocr.enabled = enabled;
     let runtime = Runtime::create(Arc::clone(&config)).await.unwrap();
     let handler = SecondBrainHandler::new(config.as_ref(), runtime);
     let state = AppState {
@@ -354,6 +359,72 @@ async fn rpc(base: &str, scope: &str, method: &str, params: Value) -> Value {
     let body = response.text().await.unwrap();
     assert_eq!(status, 200, "{body}");
     serde_json::from_str(&body).unwrap()
+}
+
+#[tokio::test]
+async fn discovery_reports_tool_effects_independently_of_scopes() {
+    let scopes =
+        "vault:read vault:write vault:delete vault:delete:hard vault:capture daily:append admin";
+    for enabled in [false, true] {
+        let (_dir, base) = spawn_with_ocr(enabled).await;
+        let list = rpc(&base, scopes, "tools/list", json!({})).await;
+        let tools = list["result"]["tools"].as_array().unwrap();
+        let aux: Value = reqwest::Client::new()
+            .get(format!("{base}/tools"))
+            .bearer_auth(format!("scope={scopes}"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(list["result"]["tools"], aux["tools"]);
+        assert_eq!(tools.len(), if enabled { 34 } else { 31 });
+        for tool in tools {
+            let name = tool["name"].as_str().unwrap();
+            let (read_only, destructive) = match name {
+                "read_note"
+                | "search"
+                | "list_folder"
+                | "get_backlinks"
+                | "get_outgoing_links"
+                | "list_vault_conflicts"
+                | "find_maps"
+                | "list_record_types"
+                | "get_vault_structure"
+                | "link_to_page"
+                | "list_write_recovery_diagnostics"
+                | "skills_list"
+                | "framework_list"
+                | "framework_reload"
+                | "framework_compose"
+                | "ocr_status" => (true, false),
+                "create_note"
+                | "capture_for_date"
+                | "daily_note_get"
+                | "daily_note_append"
+                | "daily_note_repair_markers"
+                | "create_record"
+                | "ocr_notebook"
+                | "ocr_renumber_notebook" => (false, false),
+                "replace_note"
+                | "delete_note"
+                | "hard_delete_note"
+                | "update_frontmatter"
+                | "replace_section_by_marker"
+                | "inbox_capture"
+                | "skills_reload"
+                | "framework_init"
+                | "framework_register"
+                | "framework_unregister" => (false, true),
+                _ => unreachable!("unclassified tool {name}"),
+            };
+            let hints = &tool["annotations"];
+            assert_eq!(hints["readOnlyHint"], read_only, "{name}");
+            assert_eq!(hints["destructiveHint"], destructive, "{name}");
+            assert_eq!(hints["openWorldHint"], false, "{name}");
+        }
+    }
 }
 
 #[tokio::test]

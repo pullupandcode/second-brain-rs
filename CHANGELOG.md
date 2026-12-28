@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Advertise MCP `readOnlyHint`, `destructiveHint` and `openWorldHint` on every tool in `tools/list` and HTTP `GET /tools`. Read-only clients can identify tools such as `search` and `read_note`. Existing permissions are unchanged.
+
 ## [0.6.0] - 2026-12-27
 
 ### Before you upgrade
